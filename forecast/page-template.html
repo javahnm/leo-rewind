@@ -76,18 +76,20 @@ let F=null;
 const STALE_MIN=150;
 const isStale=F=>(Date.now()-new Date(F.generated))/60000>STALE_MIN;
 // Live status straight from the scanner (it posts on every out/home change + every 20 min).
-const LIVE_URL='https://ntfy.sh/leo-live-8texlivbayux3f4mkn9d/json?poll=1&since=3h';
-let L=null;
+const LIVE_URL='https://ntfy.sh/leo-live-8texlivbayux3f4mkn9d/json?poll=1&since=12h';
+let L=null, LH=[], BM=null;  // latest status, today's status history, the board's memory
 const liveFresh=()=>!!(L&&Date.now()-L.ts<45*60000);
 const ukHM=ms=>new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(ms));
 async function loadLive(){
   try{
     const txt=await (await fetch(LIVE_URL,{cache:'no-store'})).text();
-    let best=null;
+    let best=null; const hist=[];
     for(const line of txt.split('\n')){
       let e,m; try{e=JSON.parse(line);m=JSON.parse(e.message)}catch(_){continue}
       // only well-formed status messages; anything else on the channel is ignored
+      if(e.event==='message'&&m&&m.v===2&&m.k==='mem'&&typeof m.ts==='number'&&m.ts<Date.now()+120000){const b=parseBoardMem(m);if(b&&(!BM||b.ts>BM.ts))BM=b;continue}
       if(e.event!=='message'||!m||m.v!==1||typeof m.away!=='boolean'||typeof m.ts!=='number'||m.ts>Date.now()+120000||m.ts<Date.now()-864e5) continue;
+      hist.push(m);
       if(!best||m.ts>best.ts) best=m;
     }
     if(best&&!(best.since>0)){  // board restarted: carry over the last known time for the same state
@@ -96,6 +98,8 @@ async function loadLive(){
         if(m&&m.v===1&&m.away===best.away&&m.since>0&&m.ts<=best.ts&&(!prev||m.ts>prev.ts)) prev=m;}
       if(prev) best={...best,since:prev.since};
     }
+    hist.sort((a,b)=>a.ts-b.ts); let last={}; for(const m of hist){if(!(m.since>0)&&last[m.away])m.since=last[m.away];if(m.since>0)last[m.away]=m.since}
+    LH=hist;
     if(best){L=best;render();}
   }catch(_){}
 }
@@ -139,6 +143,7 @@ function simulateRest(F,date,h,out,sinceH,sunsetH){
   return SIMC[key]={pLeave:leaves.filter(x=>x!=null).length/N,leave:q(leaves,.5),back:q(backs,.5),backLate:q(backs,.85)};
 }
 // ==/SIM==
+__MIND__
 
 function todayBase(F,date){
   if(F.today&&F.today.date===date) return F.today;
@@ -148,46 +153,55 @@ function todayBase(F,date){
 function tomorrowExit(F,date){let d=(F.days||[]).find(x=>x.date>date);
   if(!d){const k=Object.keys(SUN).find(x=>x>date); d=k&&fromHabits(F,k);} return d?toH(d.exit):null}
 
+// The next item, from Leo's mind (mind.js): what chapter of his day he's in and how long it usually lasts.
+const memoryNow=()=>mergeMemory(F,BM,tripsFromLive(LH));
 function decide(F){
-  const {date,h}=ukParts(), T=today(F,date), H=F.habits||{}, snack=toH(H.snack), bed=toH(H.bedtime)||21.5;
-  if(!T) return {label:'Next up',what:'Waiting for fresh data',why:'The forecast will be back shortly.'};
-  if(T.state==null) return byClock(T,h,snack,bed,F,date);
-  const out=T.state==='out', exitE=toH(T.exit_expected), tea=toH(T.tea_expected), teaEnd=T.tea_range?toH(T.tea_range[1]):tea+.75;
-  const left=!!T.exit_actual||out||(T.events||[]).length>0||(!T.exit_actual&&!(T.events||[]).length&&h>exitE+1);
-  const popped=(T.events||[]).some((e,i,a)=>e.back&&a[i+1]&&toH(e.back)>=9.5&&toH(e.back)<=12);
-  const sinceH=T.since?toH(T.since):null, teaStart=T.tea_range?toH(T.tea_range[0]):tea-.75;
-  const teaDone=!!T.tea_actual||(!out&&left&&((sinceH!=null&&sinceH>=teaStart-.75&&sinceH<=h)||h>=tea));
-  const bfast=x=>({label:'Breakfast',what:`Have it down by <em>${fmt(q15(x-10/60))}</em>`,why:`He'll head out around ${fmt(r5(x))}.`,at:q15(x-10/60)});
-
-  if(h<5) return bfast(exitE);
-  if(!left) return bfast(exitE);
-  if(!teaDone&&h<12&&snack&&!popped&&h<snack+.75){
-    if(!out) return {label:'Snack',what:'He\'s popped in',why:'Probably after a snack. He\'ll likely head out again soon.'};
-    return {label:'Snack',what:`Around <em>${fmt(q15(snack))}</em>`,why:'He often pops in mid-morning. Leave a little something out.',at:q15(snack)};
-  }
-  if(!teaDone&&h>=11){
-    const sunsetH=toH((SUN[date]||T.weather||{}).sunset)||16, S=simulateRest(F,date,h,out,sinceH,sunsetH);
-    if(S&&S.back!=null){
-      if(!out&&S.pLeave>=.5){const din=Math.max(S.back,tea), ready=q15(din-10/60);
-        return {label:'Dinner',what:`Dinner around <em>${fmt(q15(din))}</em>`,why:`He's popped home early and will probably head out again around ${fmt(r5(S.leave))}.`,at:ready};}
-      if(!out) return {label:'Dinner',what:`Dinner at <em>${fmt(q15(tea-10/60))}</em>`,why:`He's home, and will probably stay in.`,at:q15(tea-10/60)};
-      const back=S.back, ready=q15(back-10/60);
-      if(h<back) return {label:'Dinner',what:`Get it ready for <em>${fmt(ready)}</em>`,why:`He should be home around ${fmt(r5(back))}.`,at:ready};
-      if(h<(S.backLate||back+.75)) return {label:'Dinner',what:'He\'s due home <em>any minute</em>',why:`He's usually back by ${fmt(q15(S.backLate||back+.75))}.`};
+  const {date,h}=ukParts(), H=F.habits||{};
+  if(!liveFresh()){ const T=todayBase(F,date); if(!T) return {label:'Next up',what:'Waiting for fresh data',why:'The forecast will be back shortly.'};
+    return byClock(T,h,toH(H.snack),toH(H.bedtime)||21.5,F,date); }
+  const sunsetH=toH((SUN[date]||(F.today&&F.today.weather)||{}).sunset)||16;
+  const M=think(F,memoryNow(),Date.now()/1000,{out:L.away,since:L.since>0?L.since/1000:null},sunsetH);
+  return cardFrom(M);
+}
+function cardFrom(M){
+  const h=M.h, B=M.at, hi=M.atHi, hab=M.hab, dinnerH=hab.dinner??19.25;
+  const lunchOn=hab.lunch!=null&&hab.lunchDays>=Math.ceil(hab.of/2);
+  const bfast=x=>({label:'Breakfast',what:`Have it down by <em>${fmt(q15(x-10/60))}</em>`,why:`He usually heads out around ${fmt(r5(x))}.`,at:q15(x-10/60)});
+  const by=x=>hi!=null&&hi-B>.4?`, almost certainly by ${fmt(q15(hi))}`:'';
+  const late=(label)=>h<hi?{label,what:'He\'s due home <em>any minute</em>',why:`He's almost always back by ${fmt(q15(hi))}.`}
+    :{label,what:'Running late',why:`Later than usual: he's normally back by ${fmt(q15(hi))}. Worth a look outside.`,warn:true};
+  const leftToday=M.out||M.chapters.some(c=>c.out&&c.date===M.u.date);
+  if(h<5||(!leftToday&&h<(hab.exit??7.5)+1.5)) return bfast(hab.exit??7.5);
+  if(M.out){
+    if(h>=22.5) return {label:'Bedtime',what:'Time to call him in',why:'He\'s still out, and it\'s past 10:30pm.',warn:true};
+    if(B==null) return {label:'Next up',what:'He\'s out exploring',why:'Not enough history for this time of day yet.'};
+    if(M.stage==='morning'&&!M.lunchDone){
+      if(B<10.75) return h<B?{label:'Snack',what:`He'll pop in around <em>${fmt(q15(B))}</em>`,why:'Probably for a quick bite before heading out again.',at:q15(B)}:late('Snack');
+      if(lunchOn&&B<16.5) return h<B?{label:'Lunch',what:`Get lunch ready for <em>${fmt(q15(B-10/60))}</em>`,why:`He should be home around ${fmt(r5(B))}${by()}. He's come in for lunch on ${hab.lunchDays} of the last ${hab.of} days.`,at:q15(B-10/60)}:late('Lunch');
     }
+    if(M.stage==='stroll'&&M.dinnerHomeToday) return h<hi?{label:'Bedtime',what:`Check he's back by <em>${fmt(q15(hi))}</em>`,why:`He's on an evening stroll. Probably home around ${fmt(r5(B))}.`,at:q15(hi)}:late('Bedtime');
+    return h<B?{label:'Dinner',what:`Get it ready for <em>${fmt(q15(B-10/60))}</em>`,why:`He should be home around ${fmt(r5(B))}${by()}.`,at:q15(B-10/60)}:late('Dinner');
   }
-  if(!teaDone){
-    const ready=q15(tea-10/60);
-    if(!out&&h>=11) return {label:'Dinner',what:`Dinner at <em>${fmt(ready)}</em>`,why:`He's popped home early. He may head out again, but plan on ${fmt(ready)}.`,at:ready};
-    if(h<tea) return {label:'Dinner',what:`Get it ready for <em>${fmt(ready)}</em>`,why:`He should be home around ${fmt(r5(tea))}.`,at:ready};
-    if(h<teaEnd) return {label:'Dinner',what:'He\'s due home <em>any minute</em>',why:`He's usually back by ${fmt(q15(teaEnd))}.`};
-    return {label:'Dinner',what:'Running late for dinner',why:`He's usually home by ${fmt(q15(teaEnd))}. Worth a look outside.`,warn:true};
+  // home
+  const justIn=h-M.sinceH<.75, goesAt=M.staysIn?null:B;
+  if(h>=22.5) { const x=hab.exit??7.5; return {...bfast(x),label:'Tomorrow\'s breakfast',at:null}; }
+  if(M.stage==='morningVisit') return {label:'Snack',what:'He\'s popped in',why:goesAt?`Probably after a snack. He'll likely head out again around ${fmt(r5(goesAt))}.`:'He might be settling in for a while.'};
+  if(M.stage==='lunchVisit'&&h<16.5){
+    const meal=M.lastMeal&&/^F/.test(M.lastMeal[1])&&(Date.now()/1000-M.lastMeal[0])<2700?M.lastMeal:null;
+    if(meal&&M.eatGo){const go=Math.max(h,ukAt(meal[0]).h+M.eatGo.med/60);
+      return {label:'Lunch',what:'He\'s eaten',why:`He usually heads back out within ${Math.round(M.eatGo.med)} min of eating, so around ${fmt(r5(go))}.`};}
+    if(justIn&&goesAt) return {label:'Lunch',what:'He\'s in for lunch',why:`He'll probably head back out around ${fmt(r5(goesAt))}.`};
+    if(goesAt) return {label:'Dinner',what:`Dinner around <em>${fmt(q15(Math.max(dinnerH,goesAt+1)))}</em>`,why:`He'll probably head out again around ${fmt(r5(goesAt))} first.`,at:q15(Math.max(dinnerH,goesAt+1)-10/60)};
   }
-  if(out&&h>=22.5) return {label:'Bedtime',what:'Time to call him in',why:`He's still out, and it's past 10:30pm.`,warn:true};
-  if(out) return {label:'Bedtime',what:`Check on him at <em>10:30pm</em>`,why:'He\'s out for an evening stroll. He\'s usually back within the hour.',at:22.5};
-  if(h<bed) return {label:'Bedtime',what:`He's in for the night by <em>~${fmt(q15(bed))}</em>`,why:'If he pops out again, check on him at 10:30pm.',at:q15(bed)};
-  const te=tomorrowExit(F,date);
-  return te?{...bfast(te),label:'Tomorrow\'s breakfast',at:null}:{label:'Bedtime',what:'He\'s in for the night',why:'Sleep well, Leo.'};
+  // evening at home (or home since the afternoon): dinner, then bedtime
+  const ateDinner=(M.lastMeal&&M.lastMeal[1]==='Fd')||h>dinnerH+.75||(M.stage==='evening'&&!justIn);
+  if(!ateDinner){
+    if(M.stage==='evening') return {label:'Dinner',what:'He\'s home for dinner',why:goesAt&&goesAt<22.5?`He might pop out again around ${fmt(r5(goesAt))}.`:'He\'ll probably stay in tonight.'};
+    const d=q15(Math.max(h,dinnerH-10/60));
+    return {label:'Dinner',what:d<=h+.1?'Dinner time':`Dinner at <em>${fmt(d)}</em>`,why:goesAt&&goesAt<22.5?`He's home. He might pop out around ${fmt(r5(goesAt))} after.`:'He\'s home and will probably stay in.',at:d};
+  }
+  if(goesAt&&goesAt<22.5) return {label:'Bedtime',what:`He may pop out around <em>${fmt(q15(goesAt))}</em>`,why:'If he does, check he\'s back by 10:30pm.',at:q15(goesAt)};
+  return {label:'Bedtime',what:'He\'s in for the night',why:'If he pops out again, check on him at 10:30pm.'};
 }
 
 function byClock(T,h,snack,bed,F,date){  // live data paused: follow his usual day
@@ -205,9 +219,10 @@ function byClock(T,h,snack,bed,F,date){  // live data paused: follow his usual d
 function render(){
   if(!F) return;
   const {h,date}=ukParts(), n=decide(F), T=today(F,date);
-  const pill=document.getElementById('now');
-  const stale=!T||T.state==null;
-  if(stale) pill.hidden=true;
+  const pill=document.getElementById('now'), live=liveFresh();
+  const stale=!live&&(!T||T.state==null);
+  if(live&&L.since>0){const st=L.away?'out':'home';pill.hidden=false;pill.className=`now ${st}`;pill.querySelector('span').textContent=`${L.away?'Out':'Home'} since ${fmt(toH(ukHM(L.since)))}`;}
+  else if(stale) pill.hidden=true;
   else if(T&&T.since){pill.hidden=false;pill.className=`now ${T.state}`;pill.querySelector('span').textContent=`${T.state==='out'?'Out':'Home'} since ${fmt(toH(T.since))}`;}
   const el=document.getElementById('next');
   el.className='next'+(n.warn?' warn':'');
