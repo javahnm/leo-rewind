@@ -151,9 +151,9 @@ const dayIndex = date => Math.floor(Date.parse(date + 'T12:00:00Z') / 864e5);
 
 function parseBoardMem(m) {
   if (!m || m.v !== 2 || m.k !== 'mem' || typeof m.t0 !== 'number') return null;
-  const n = s => parseInt(s, 36) * 60 + m.t0, trips = [], tags = [];
+  const base = m.b || 16, n = s => parseInt(s, base) * 60 + m.t0, trips = [], tags = [];
   for (const p of (m.tr || '').split(' ').filter(Boolean)) { const [a, b] = p.split(','); if (a && b) trips.push([n(a), n(b)]); }
-  for (const p of (m.tg || '').split(' ').filter(Boolean)) { const k = p.match(/^([0-9a-z]+?)([A-Z][a-z]?)$/); if (k) tags.push([n(k[1]), k[2]]); }
+  for (const p of (m.tg || '').split(' ').filter(Boolean)) { const k = p.match(/^([0-9a-f]+?)([A-Z][a-z]?)$/); if (k) tags.push([n(k[1]), k[2]]); }
   return {trips, tags, ts: m.ts / 1000};
 }
 
@@ -171,6 +171,23 @@ function mergeMemory(F, board, liveHist) {
   (liveHist || []).forEach(t => { if (t[0] > end + 60) { trips.push(t); end = t[1]; } });
   trips.sort((a, b) => a[0] - b[0]);
   return {trips, tags: tags.sort((a, b) => a[0] - b[0])};
+}
+
+// Clean the live status history before anyone uses it.
+// After a restart the board says "home, since unknown" by default (it has forgotten). Unless it can
+// actually hear him, keep the last known state instead. And while he's out, a later "out" (e.g. your
+// "He's outside" tag after a restart) doesn't move the time he left.
+function cleanLive(msgs) {
+  const out = []; let cur = null;
+  for (const m0 of msgs) { const m = {...m0};
+    if (!(m.since > 0)) {
+      const hears = m.heard_ago_s >= 0 && m.heard_ago_s < 600;
+      if (cur && cur.away !== m.away && !(m.away === false && hears)) { out.push({...m, away: cur.away, since: cur.since, assumed: true}); continue; }
+      if (cur && cur.away === m.away) m.since = cur.since;
+    } else if (cur && cur.away && m.away && m.since > cur.since) m.since = cur.since;
+    out.push(m); cur = {away: m.away, since: m.since > 0 ? m.since : m.ts};
+  }
+  return out;
 }
 
 // Completed out-spells from live status messages (each has away + since): out at since, home at the next home since.
@@ -304,6 +321,47 @@ function learned(mem, todayDate) {
   for (const st of ['morning', 'lunchVisit', 'afternoon', 'evening', 'stroll']) out[st] = {now: typical(now, st, todayDate), weekAgo: typical(wk, st, todayDate)};
   return {stages: out, trips: mem.trips.length, days: new Set(mem.trips.map(t => ukAt(t[0]).date)).size};
 }
+// The forecast card's "next up" item, shared so the card and the brain always say the same thing.
+function cardFrom(M){
+  const h=M.h, B=M.at, hi=M.atHi, hab=M.hab, dinnerH=hab.dinner??19.25;
+  const lunchOn=hab.lunch!=null&&hab.lunchDays>=Math.ceil(hab.of/2);
+  const bfast=x=>({label:'Breakfast',what:`Have it down by <em>${fmt(q15(x-10/60))}</em>`,why:`He usually heads out around ${fmt(q15(x))}.`,at:q15(x-10/60)});
+  const by=x=>hi!=null&&hi-B>.4?`, almost certainly by ${fmt(q15(hi))}`:'';
+  const late=(label)=>h<hi?{label,what:'He\'s due home <em>any minute</em>',why:`He's almost always back by ${fmt(q15(hi))}.`}
+    :{label,what:'Running late',why:`Later than usual: he's normally back by ${fmt(q15(hi))}. Worth a look outside.`,warn:true};
+  const leftToday=M.out||M.chapters.some(c=>c.out&&c.date===M.u.date);
+  if(h<5||(!leftToday&&h<(hab.exit??7.5)+1.5)) return bfast(hab.exit??7.5);
+  if(M.out){
+    if(h>=22.5) return {label:'Bedtime',what:'Time to call him in',why:'He\'s still out, and it\'s past 10:30pm.',warn:true};
+    if(B==null) return {label:'Next up',what:'He\'s out exploring',why:'Not enough history for this time of day yet.'};
+    if(M.stage==='morning'&&!M.lunchDone){
+      if(B<10.75) return h<B?{label:'Snack',what:`He'll pop in around <em>${fmt(q15(B))}</em>`,why:'Probably for a quick bite before heading out again.',at:q15(B)}:late('Snack');
+      if(lunchOn&&B<16.5) return h<B?{label:'Lunch',what:`Get lunch ready for <em>${fmt(q15(B-10/60))}</em>`,why:`He should be home around ${fmt(q15(B))}${by()}. He's come in for lunch on ${hab.lunchDays} of the last ${hab.of} days.`,at:q15(B-10/60)}:late('Lunch');
+    }
+    if(M.stage==='stroll'&&M.dinnerHomeToday) return h<hi?{label:'Bedtime',what:`Check he's back by <em>${fmt(q15(hi))}</em>`,why:`He's on an evening stroll. Probably home around ${fmt(q15(B))}.`,at:q15(hi)}:late('Bedtime');
+    return h<B?{label:'Dinner',what:`Get it ready for <em>${fmt(q15(B-10/60))}</em>`,why:`He should be home around ${fmt(q15(B))}${by()}.`,at:q15(B-10/60)}:late('Dinner');
+  }
+  // home
+  const justIn=h-M.sinceH<.75, goesAt=M.staysIn?null:B;
+  if(h>=22.5) { const x=hab.exit??7.5; return {...bfast(x),label:'Tomorrow\'s breakfast',at:null}; }
+  if(M.stage==='morningVisit') return {label:'Snack',what:'He\'s popped in',why:goesAt?`Probably after a snack. He'll likely head out again around ${fmt(q15(goesAt))}.`:'He might be settling in for a while.'};
+  if(M.stage==='lunchVisit'&&h<16.5){
+    const meal=M.lastMeal&&/^F/.test(M.lastMeal[1])&&(Date.now()/1000-M.lastMeal[0])<2700?M.lastMeal:null;
+    if(meal&&M.eatGo){const go=Math.max(h,ukAt(meal[0]).h+M.eatGo.med/60);
+      return {label:'Lunch',what:'He\'s eaten',why:`He usually heads back out within ${Math.round(M.eatGo.med)} min of eating, so around ${fmt(q15(go))}.`};}
+    if(justIn&&goesAt) return {label:'Lunch',what:'He\'s in for lunch',why:`He'll probably head back out around ${fmt(q15(goesAt))}.`};
+    if(goesAt) return {label:'Dinner',what:`Dinner around <em>${fmt(q15(Math.max(dinnerH,goesAt+1)))}</em>`,why:`He'll probably head out again around ${fmt(q15(goesAt))} first.`,at:q15(Math.max(dinnerH,goesAt+1)-10/60)};
+  }
+  // evening at home (or home since the afternoon): dinner, then bedtime
+  const ateDinner=(M.lastMeal&&M.lastMeal[1]==='Fd')||h>dinnerH+.75||(M.stage==='evening'&&!justIn);
+  if(!ateDinner){
+    if(M.stage==='evening') return {label:'Dinner',what:'He\'s home for dinner',why:goesAt&&goesAt<22.5?`He might pop out again around ${fmt(q15(goesAt))}.`:'He\'ll probably stay in tonight.'};
+    const d=q15(Math.max(h,dinnerH-10/60));
+    return {label:'Dinner',what:d<=h+.1?'Dinner time':`Dinner at <em>${fmt(d)}</em>`,why:goesAt&&goesAt<22.5?`He's home. He might pop out around ${fmt(q15(goesAt))} after.`:'He\'s home and will probably stay in.',at:d};
+  }
+  if(goesAt&&goesAt<22.5) return {label:'Bedtime',what:`He may pop out around <em>${fmt(q15(goesAt))}</em>`,why:'If he does, check he\'s back by 10:30pm.',at:q15(goesAt)};
+  return {label:'Bedtime',what:'He\'s in for the night',why:'If he pops out again, check on him at 10:30pm.'};
+}
 // ==/MIND==
 
 const LIVE_URL='https://ntfy.sh/leo-live-8texlivbayux3f4mkn9d/json?poll=1&since=12h';
@@ -336,8 +394,8 @@ async function loadAll(){
       if(e.event!=='message'||!m||typeof m.ts!=='number'||m.ts>Date.now()+120000) continue;
       if(m.v===2&&m.k==='mem'){const b=parseBoardMem(m);if(b&&(!BM||b.ts>BM.ts))BM=b;continue}
       if(m.v===1&&typeof m.away==='boolean') hist.push(m)}
-    hist.sort((a,b)=>a.ts-b.ts); for(let i=1;i<hist.length;i++){const m=hist[i],p=hist[i-1];if(!(m.since>0)&&p.away===m.away&&p.since>0)m.since=p.since}  // a restart keeps the time only within the same spell
-    LH=hist; L=hist.length?hist[hist.length-1]:null;}catch(_){}
+    hist.sort((a,b)=>a.ts-b.ts); 
+    LH=cleanLive(hist); L=LH.length?{...LH[LH.length-1],ts:hist[hist.length-1].ts}:null;}catch(_){}
   try{const r=await (await fetch('https://api.open-meteo.com/v1/forecast?latitude=52.04&longitude=-0.76&daily=sunset&timezone=Europe%2FLondon&past_days=8&forecast_days=1')).json();
     r.daily.time.forEach((d,i)=>SUN[d]=toH(r.daily.sunset[i].slice(11)))}catch(_){}
   draw();
@@ -398,7 +456,7 @@ function draw(){
     <circle cx="${X(M.h)}" cy="18" r="6" fill="var(--bg)" stroke="var(--ink)" stroke-width="2"/><circle cx="${X(M.at)}" cy="18" r="7" fill="var(--cyan)"/>
     <text x="${X(M.h)}" y="42" text-anchor="middle">now</text><text x="${X(M.at)}" y="42" text-anchor="middle">likely ${fmt(q15(M.at))}</text>
     <text x="${Math.min(570,X(M.atHi))}" y="42" text-anchor="middle">surely by ${fmt(q15(M.atHi))}</text></svg></div>`;}
-  nowp.innerHTML=`<p class="k">Right now · <span class="chip ${M.out?'out':'home'}"><i></i>${M.out?'Out':'Home'} since ${fmt(M.sinceH)}</span></p><p class="big">${big}</p>${range}<p class="say">${V.p.replace(/<\/?b>/g,'')}</p>`;
+  nowp.innerHTML=`<p class="k">Right now · <span class="chip ${M.out?'out':'home'}"><i></i>${M.out?'Out':'Home'} since ${fmt(M.sinceH)}</span></p><p class="big">${big}</p>${range}<p class="say">${V.p.replace(/<\/?b>/g,'')}</p>${(()=>{const c=cardFrom(M);return `<p class="say" style="margin-top:10px"><span class="chip">Forecast card · ${c.label}</span> ${c.what.replace(/<\/?em>/g,'')}</p>`})()}`;
 
   // ---- today's chapters
   const today=chaptersOf(trips.filter(t=>t[1]<=nowTs+2)).filter(c=>c.date===u.date);

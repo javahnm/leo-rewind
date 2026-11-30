@@ -92,8 +92,7 @@ async function loadLive(){
       hist.push(m);
       if(!best||m.ts>best.ts) best=m;
     }
-    hist.sort((a,b)=>a.ts-b.ts); for(let i=1;i<hist.length;i++){const m=hist[i],p=hist[i-1];if(!(m.since>0)&&p.away===m.away&&p.since>0)m.since=p.since}  // a restart keeps the time only within the same spell
-    LH=hist; if(hist.length) best=hist[hist.length-1];
+    hist.sort((a,b)=>a.ts-b.ts);     LH=cleanLive(hist); if(LH.length) best={...LH[LH.length-1],ts:hist[hist.length-1].ts};
     if(best){L=best;render();}
   }catch(_){}
 }
@@ -156,46 +155,6 @@ function decide(F){
   const sunsetH=toH((SUN[date]||(F.today&&F.today.weather)||{}).sunset)||16;
   const M=think(F,memoryNow(),Date.now()/1000,{out:L.away,since:L.since>0?L.since/1000:null},sunsetH);
   return cardFrom(M);
-}
-function cardFrom(M){
-  const h=M.h, B=M.at, hi=M.atHi, hab=M.hab, dinnerH=hab.dinner??19.25;
-  const lunchOn=hab.lunch!=null&&hab.lunchDays>=Math.ceil(hab.of/2);
-  const bfast=x=>({label:'Breakfast',what:`Have it down by <em>${fmt(q15(x-10/60))}</em>`,why:`He usually heads out around ${fmt(r5(x))}.`,at:q15(x-10/60)});
-  const by=x=>hi!=null&&hi-B>.4?`, almost certainly by ${fmt(q15(hi))}`:'';
-  const late=(label)=>h<hi?{label,what:'He\'s due home <em>any minute</em>',why:`He's almost always back by ${fmt(q15(hi))}.`}
-    :{label,what:'Running late',why:`Later than usual: he's normally back by ${fmt(q15(hi))}. Worth a look outside.`,warn:true};
-  const leftToday=M.out||M.chapters.some(c=>c.out&&c.date===M.u.date);
-  if(h<5||(!leftToday&&h<(hab.exit??7.5)+1.5)) return bfast(hab.exit??7.5);
-  if(M.out){
-    if(h>=22.5) return {label:'Bedtime',what:'Time to call him in',why:'He\'s still out, and it\'s past 10:30pm.',warn:true};
-    if(B==null) return {label:'Next up',what:'He\'s out exploring',why:'Not enough history for this time of day yet.'};
-    if(M.stage==='morning'&&!M.lunchDone){
-      if(B<10.75) return h<B?{label:'Snack',what:`He'll pop in around <em>${fmt(q15(B))}</em>`,why:'Probably for a quick bite before heading out again.',at:q15(B)}:late('Snack');
-      if(lunchOn&&B<16.5) return h<B?{label:'Lunch',what:`Get lunch ready for <em>${fmt(q15(B-10/60))}</em>`,why:`He should be home around ${fmt(r5(B))}${by()}. He's come in for lunch on ${hab.lunchDays} of the last ${hab.of} days.`,at:q15(B-10/60)}:late('Lunch');
-    }
-    if(M.stage==='stroll'&&M.dinnerHomeToday) return h<hi?{label:'Bedtime',what:`Check he's back by <em>${fmt(q15(hi))}</em>`,why:`He's on an evening stroll. Probably home around ${fmt(r5(B))}.`,at:q15(hi)}:late('Bedtime');
-    return h<B?{label:'Dinner',what:`Get it ready for <em>${fmt(q15(B-10/60))}</em>`,why:`He should be home around ${fmt(r5(B))}${by()}.`,at:q15(B-10/60)}:late('Dinner');
-  }
-  // home
-  const justIn=h-M.sinceH<.75, goesAt=M.staysIn?null:B;
-  if(h>=22.5) { const x=hab.exit??7.5; return {...bfast(x),label:'Tomorrow\'s breakfast',at:null}; }
-  if(M.stage==='morningVisit') return {label:'Snack',what:'He\'s popped in',why:goesAt?`Probably after a snack. He'll likely head out again around ${fmt(r5(goesAt))}.`:'He might be settling in for a while.'};
-  if(M.stage==='lunchVisit'&&h<16.5){
-    const meal=M.lastMeal&&/^F/.test(M.lastMeal[1])&&(Date.now()/1000-M.lastMeal[0])<2700?M.lastMeal:null;
-    if(meal&&M.eatGo){const go=Math.max(h,ukAt(meal[0]).h+M.eatGo.med/60);
-      return {label:'Lunch',what:'He\'s eaten',why:`He usually heads back out within ${Math.round(M.eatGo.med)} min of eating, so around ${fmt(r5(go))}.`};}
-    if(justIn&&goesAt) return {label:'Lunch',what:'He\'s in for lunch',why:`He'll probably head back out around ${fmt(r5(goesAt))}.`};
-    if(goesAt) return {label:'Dinner',what:`Dinner around <em>${fmt(q15(Math.max(dinnerH,goesAt+1)))}</em>`,why:`He'll probably head out again around ${fmt(r5(goesAt))} first.`,at:q15(Math.max(dinnerH,goesAt+1)-10/60)};
-  }
-  // evening at home (or home since the afternoon): dinner, then bedtime
-  const ateDinner=(M.lastMeal&&M.lastMeal[1]==='Fd')||h>dinnerH+.75||(M.stage==='evening'&&!justIn);
-  if(!ateDinner){
-    if(M.stage==='evening') return {label:'Dinner',what:'He\'s home for dinner',why:goesAt&&goesAt<22.5?`He might pop out again around ${fmt(r5(goesAt))}.`:'He\'ll probably stay in tonight.'};
-    const d=q15(Math.max(h,dinnerH-10/60));
-    return {label:'Dinner',what:d<=h+.1?'Dinner time':`Dinner at <em>${fmt(d)}</em>`,why:goesAt&&goesAt<22.5?`He's home. He might pop out around ${fmt(r5(goesAt))} after.`:'He\'s home and will probably stay in.',at:d};
-  }
-  if(goesAt&&goesAt<22.5) return {label:'Bedtime',what:`He may pop out around <em>${fmt(q15(goesAt))}</em>`,why:'If he does, check he\'s back by 10:30pm.',at:q15(goesAt)};
-  return {label:'Bedtime',what:'He\'s in for the night',why:'If he pops out again, check on him at 10:30pm.'};
 }
 
 function byClock(T,h,snack,bed,F,date){  // live data paused: follow his usual day
