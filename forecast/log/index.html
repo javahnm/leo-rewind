@@ -336,7 +336,7 @@ async function loadAll(){
       if(e.event!=='message'||!m||typeof m.ts!=='number'||m.ts>Date.now()+120000) continue;
       if(m.v===2&&m.k==='mem'){const b=parseBoardMem(m);if(b&&(!BM||b.ts>BM.ts))BM=b;continue}
       if(m.v===1&&typeof m.away==='boolean') hist.push(m)}
-    hist.sort((a,b)=>a.ts-b.ts); let last={}; for(const m of hist){if(!(m.since>0)&&last[m.away])m.since=last[m.away];if(m.since>0)last[m.away]=m.since}
+    hist.sort((a,b)=>a.ts-b.ts); for(let i=1;i<hist.length;i++){const m=hist[i],p=hist[i-1];if(!(m.since>0)&&p.away===m.away&&p.since>0)m.since=p.since}  // a restart keeps the time only within the same spell
     LH=hist; L=hist.length?hist[hist.length-1]:null;}catch(_){}
   try{const r=await (await fetch('https://api.open-meteo.com/v1/forecast?latitude=52.04&longitude=-0.76&daily=sunset&timezone=Europe%2FLondon&past_days=8&forecast_days=1')).json();
     r.daily.time.forEach((d,i)=>SUN[d]=toH(r.daily.sunset[i].slice(11)))}catch(_){}

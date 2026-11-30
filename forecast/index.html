@@ -213,14 +213,8 @@ async function loadLive(){
       hist.push(m);
       if(!best||m.ts>best.ts) best=m;
     }
-    if(best&&!(best.since>0)){  // board restarted: carry over the last known time for the same state
-      let prev=null;
-      for(const line of txt.split('\n')){let e,m;try{e=JSON.parse(line);m=JSON.parse(e.message)}catch(_){continue}
-        if(m&&m.v===1&&m.away===best.away&&m.since>0&&m.ts<=best.ts&&(!prev||m.ts>prev.ts)) prev=m;}
-      if(prev) best={...best,since:prev.since};
-    }
-    hist.sort((a,b)=>a.ts-b.ts); let last={}; for(const m of hist){if(!(m.since>0)&&last[m.away])m.since=last[m.away];if(m.since>0)last[m.away]=m.since}
-    LH=hist;
+    hist.sort((a,b)=>a.ts-b.ts); for(let i=1;i<hist.length;i++){const m=hist[i],p=hist[i-1];if(!(m.since>0)&&p.away===m.away&&p.since>0)m.since=p.since}  // a restart keeps the time only within the same spell
+    LH=hist; if(hist.length) best=hist[hist.length-1];
     if(best){L=best;render();}
   }catch(_){}
 }
@@ -520,7 +514,7 @@ function render(){
   const {h,date}=ukParts(), n=decide(F), T=today(F,date);
   const pill=document.getElementById('now'), live=liveFresh();
   const stale=!live&&(!T||T.state==null);
-  if(live&&L.since>0){const st=L.away?'out':'home';pill.hidden=false;pill.className=`now ${st}`;pill.querySelector('span').textContent=`${L.away?'Out':'Home'} since ${fmt(toH(ukHM(L.since)))}`;}
+  if(live){const st=L.away?'out':'home';pill.hidden=false;pill.className=`now ${st}`;pill.querySelector('span').textContent=L.since>0?`${L.away?'Out':'Home'} since ${fmt(toH(ukHM(L.since)))}`:(L.away?'Out':'Home');}
   else if(stale) pill.hidden=true;
   else if(T&&T.since){pill.hidden=false;pill.className=`now ${T.state}`;pill.querySelector('span').textContent=`${T.state==='out'?'Out':'Home'} since ${fmt(toH(T.since))}`;}
   const el=document.getElementById('next');
