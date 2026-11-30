@@ -452,6 +452,7 @@ function learned(mem, todayDate) {
   return {stages: out, trips: mem.trips.length, days: new Set(mem.trips.map(t => ukAt(t[0]).date)).size};
 }
 // The forecast card's "next up" item, shared so the card and the brain always say the same thing.
+const rdy=x=>Math.floor((x-10/60)*4)/4;  // 'have it ready' always lands before 'home around'
 function cardFrom(M){
   const h=M.h, B=M.at, hi=M.atHi, hab=M.hab, dinnerH=hab.dinner??19.25;
   const lunchOn=hab.lunch!=null&&hab.lunchDays>=Math.ceil(hab.of/2);
@@ -466,10 +467,10 @@ function cardFrom(M){
     if(B==null) return {label:'Next up',what:'He\'s out exploring',why:'Not enough history for this time of day yet.'};
     if(M.stage==='morning'&&!M.lunchDone){
       if(B<10.75) return h<B?{label:'Snack',what:`He'll pop in around <em>${fmt(q15(B))}</em>`,why:'Probably for a quick bite before heading out again.',at:q15(B)}:late('Snack');
-      if(lunchOn&&B<16.5) return h<B?{label:'Lunch',what:`Get lunch ready for <em>${fmt(q15(B-10/60))}</em>`,why:`He should be home around ${fmt(q15(B))}${by()}. He's come in for lunch on ${hab.lunchDays} of the last ${hab.of} days.`,at:q15(B-10/60)}:late('Lunch');
+      if(lunchOn&&B<16.5) return h<B?{label:'Lunch',what:`Get lunch ready for <em>${fmt(rdy(B))}</em>`,why:`He should be home around ${fmt(q15(B))}${by()}. He's come in for lunch on ${hab.lunchDays} of the last ${hab.of} days.`,at:rdy(B)}:late('Lunch');
     }
     if(M.stage==='stroll'&&M.dinnerHomeToday) return h<hi?{label:'Bedtime',what:`Check he's back by <em>${fmt(q15(hi))}</em>`,why:`He's on an evening stroll. Probably home around ${fmt(q15(B))}.`,at:q15(hi)}:late('Bedtime');
-    return h<B?{label:'Dinner',what:`Get it ready for <em>${fmt(q15(B-10/60))}</em>`,why:`He should be home around ${fmt(q15(B))}${by()}.`,at:q15(B-10/60)}:late('Dinner');
+    return h<B?{label:'Dinner',what:`Get it ready for <em>${fmt(rdy(B))}</em>`,why:`He should be home around ${fmt(q15(B))}${by()}.`,at:rdy(B)}:late('Dinner');
   }
   // home
   const justIn=h-M.sinceH<.75, goesAt=M.staysIn?null:B;
