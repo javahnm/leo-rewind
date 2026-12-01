@@ -488,7 +488,26 @@ function habitsOf(trips, todayDate) {
 }
 
 // Everything the pages need for "now" (or any past moment, for the report card): state, chapter, prediction.
-function think(F, mem, nowTs, state, sunsetH) {
+// A meal tag tapped while he's out (or later) belongs to his most recent time at home: move it there,
+// a few minutes after he came in (he usually eats soon after arriving). Other tags stay where they are.
+function placeMeals(mem, state, nowTs) {
+  const T = mem.trips.slice(); if (state && state.out && state.since) T.push([state.since, nowTs + 1]);
+  T.sort((a, b) => a[0] - b[0]);
+  const placed = [];
+  const tags = mem.tags.map(([ts, code]) => {
+    if (!/^F|^N$/.test(code)) return [ts, code];
+    const i = T.findIndex(t => t[0] <= ts && ts < t[1]);          // tapped during a trip?
+    if (i < 0) return [ts, code];
+    const homeFrom = i > 0 ? T[i - 1][1] : null, homeTo = T[i][0];
+    if (homeFrom == null || homeTo - homeFrom < 120) return [ts, code];
+    const at = homeFrom + Math.min(600, (homeTo - homeFrom) / 2);
+    placed.push({code, tapped: ts, at, from: homeFrom, to: homeTo});
+    return [at, code];
+  }).sort((a, b) => a[0] - b[0]);
+  return {mem: {trips: mem.trips, tags}, placed};
+}
+function think(F, mem0, nowTs, state, sunsetH) {
+  const PM = placeMeals(mem0, state, nowTs), mem = PM.mem;
   // state: {out, since(ts)} from the live channel; mem: merged memory (trips completed before now)
   const u = ukAt(nowTs), trips = mem.trips.filter(t => t[1] <= nowTs);
   const chs = chaptersOf(trips);
@@ -517,7 +536,7 @@ function think(F, mem, nowTs, state, sunsetH) {
   const eveHome = trips.some((t, i) => ukAt(t[1]).date === u.date && ukAt(t[1]).h >= 16.5 && ((trips[i + 1] ? trips[i + 1][0] : (state.out ? sinceTs : nowTs)) - t[1]) >= 1200);
   const dinnerHomeToday = (!state.out && ukAt(sinceTs).h >= 16.5) || eveHome || meals.some(m => m[1] === 'Fd');
   return {u, h: u.h, out: state.out, since: sinceTs, sinceH: ukAt(sinceTs).h, elapsed, stage, method: use, ref,
-    med: r ? r.med : null, hi: r ? r.hi : null, staysIn: !state.out && pStay >= .5, pStay, sure, cap, check: selfCheck(F, mem, u.date, sunsetH), todayTags,
+    med: r ? r.med : null, hi: r ? r.hi : null, staysIn: !state.out && pStay >= .5, pStay, sure, cap, check: selfCheck(F, mem, u.date, sunsetH), todayTags, placed: PM.placed.filter(p => nowTs - p.tapped < 12 * 3600),
     at: r ? u.h + r.med / 60 : null, atHi: r ? u.h + r.hi / 60 : null,
     hab, eatGo: eatAndGo(mem), lastMeal: meals.length ? meals[meals.length - 1] : null, lunchDone: lunchDoneBy(trips, nowTs) || (!state.out && stage === 'lunchVisit'),
     tripsToday: today.length, dinnerHomeToday, chapters: chs};
@@ -686,7 +705,9 @@ function cardCore(M){
 }
 // ...plus how sure it is (calibrated, see think()): about the time, or about him staying in.
 function cardFrom(M){
-  const c=cardCore(M); if(/Breakfast/.test(c.label)) return c;
+  const c0=cardCore(M), pl=(M.placed||[]).filter(p=>Date.now()/1000-p.tapped<3600).pop();
+  const MEAL={Fb:'Breakfast',Fl:'Lunch',Fd:'Dinner',Fs:'Snack',N:'"Didn\'t eat"'};
+  const c=pl?{...c0,note:`${MEAL[pl.code]||'Meal'} noted for his ${fmt(ukAt(pl.from).h)}–${fmt(ukAt(pl.to).h)} visit home.`}:c0; if(/Breakfast/.test(c.label)) return c;
   const stays=!M.out&&M.staysIn&&/in for the night|stay in/.test((c.what||'')+(c.why||''));
   const p=stays?M.pStay:M.sure; if(p==null) return c;
   return {...c,conf:Math.round(100*p),confText:stays?'sure he stays in':'sure, give or take 30 min'};
@@ -737,7 +758,7 @@ function render(){
   else if(T&&T.since){pill.hidden=false;pill.className=`now ${T.state}`;pill.querySelector('span').textContent=`${T.state==='out'?'Out':'Home'} since ${fmt(toH(T.since))}`;}
   const el=document.getElementById('next');
   el.className='next'+(n.warn?' warn':'');
-  el.innerHTML=`<span class="label">Next up · ${n.label}</span><div class="what">${n.what}</div>${n.why?`<p class="why">${n.why}</p>`:''}${n.conf!=null?`<p class="count"><b style="color:var(--ink)">${n.conf}%</b> ${n.confText}${n.at!=null&&n.at>h?` · ${inT(h,n.at)}`:''}</p>`:n.at!=null&&n.at>h?`<p class="count">${inT(h,n.at)}</p>`:''}`+(n.ask?`<div class="ask"><b>${n.ask.q}</b><span>${n.ask.why} Your answer helps me be surer.</span><div>${n.ask.a.map(([t,c])=>`<button data-code="${c}" data-q="${n.ask.id}">${t}</button>`).join('')}</div></div>`:'');
+  el.innerHTML=`<span class="label">Next up · ${n.label}</span><div class="what">${n.what}</div>${n.why?`<p class="why">${n.why}</p>`:''}${n.note?`<p class="count">🍽️ ${n.note}</p>`:''}${n.conf!=null?`<p class="count"><b style="color:var(--ink)">${n.conf}%</b> ${n.confText}${n.at!=null&&n.at>h?` · ${inT(h,n.at)}`:''}</p>`:n.at!=null&&n.at>h?`<p class="count">${inT(h,n.at)}</p>`:''}`+(n.ask?`<div class="ask"><b>${n.ask.q}</b><span>${n.ask.why} Your answer helps me be surer.</span><div>${n.ask.a.map(([t,c])=>`<button data-code="${c}" data-q="${n.ask.id}">${t}</button>`).join('')}</div></div>`:'');
   el.querySelectorAll('.ask button').forEach(b=>b.onclick=async()=>{b.parentNode.innerHTML='Thanks, updating…';ANS.push(await sendAnswer(b.dataset.code,b.dataset.q));render();});
   const age=Math.round((Date.now()-new Date(F.generated))/60000);
   document.getElementById('fresh').textContent=stale?`Following his usual routine. Live updates paused (last one ${age<1440?Math.round(age/60)+' h':Math.round(age/1440)+' days'} ago).`
