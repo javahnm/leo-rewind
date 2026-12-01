@@ -262,6 +262,10 @@ function think(F, mem0, nowTs, state, sunsetH) {
   // (backtested 18 Nov - 1 Dec on every 15-min moment: says 35% on average, right 35% of the time)
   const cp = r ? clockRemaining(chs, state.out, stage, elapsed, u.h, u.date, cap, null, {sigma: 2, center: r.med}) : null;
   const cal = selfCheck(F, mem, u.date, sunsetH);
+  const cv = leocast(F, chs, state.out, stage, elapsed, u.h, u.date, cap, sunsetH, ukAt(sinceTs).h, LEOCAST);
+  const LC = cv ? (() => { const raw = readCurve(cv, null, u.h, state.out, 60), hc = readCurve(cv, cal.pit, u.h, state.out, 60);
+    let hi = null; for (let i = 0; i < hc.cdf.length; i++) if (hc.cdf[i] >= .9) { hi = u.h + i * BIN / 60; break; }
+    return {win: {...raw.win, p: winHonest(raw.win.p)}, alt: hc.alt, by: hc.by, hi, stayCurve: hc.pStay}; })() : null;
   const sure = cp ? cal.sure(shrinkP(cp)) : null;
   const hab = habitsOf(mem.trips.filter(t => t[1] <= nowTs), u.date);
   const meals = mem.tags.filter(t => /^F/.test(t[1]) && t[0] <= nowTs && t[0] > nowTs - 14 * 3600 && ukAt(t[0]).date === u.date);
@@ -271,10 +275,74 @@ function think(F, mem0, nowTs, state, sunsetH) {
   const eveHome = trips.some((t, i) => ukAt(t[1]).date === u.date && ukAt(t[1]).h >= 16.5 && ((trips[i + 1] ? trips[i + 1][0] : (state.out ? sinceTs : nowTs)) - t[1]) >= 1200);
   const dinnerHomeToday = (!state.out && ukAt(sinceTs).h >= 16.5) || eveHome || meals.some(m => m[1] === 'Fd');
   return {u, h: u.h, out: state.out, since: sinceTs, sinceH: ukAt(sinceTs).h, elapsed, stage, method: use, ref,
-    med: r ? r.med : null, hi: r ? r.hi : null, staysIn: !state.out && pStay >= .5, pStay, sure, cap, check: selfCheck(F, mem, u.date, sunsetH), todayTags, placed: PM.placed.filter(p => nowTs - p.tapped < 12 * 3600),
-    at: r ? u.h + r.med / 60 : null, atHi: r ? u.h + r.hi / 60 : null,
+    med: r ? r.med : null, hi: r ? r.hi : null, staysIn: !state.out && pStay >= .5, pStay, sure: LC ? LC.win.p : sure, cap, check: selfCheck(F, mem, u.date, sunsetH), todayTags, placed: PM.placed.filter(p => nowTs - p.tapped < 12 * 3600),
+    at: LC ? (LC.win.from + LC.win.to) / 2 : r ? u.h + r.med / 60 : null, atHi: LC && LC.hi != null ? LC.hi : r ? u.h + r.hi / 60 : null,
+    win: LC && LC.win, alt: LC && LC.alt, by: LC && LC.by, readyAt: LC ? Math.max(u.h, LC.win.from - 10 / 60) : r ? u.h + r.med / 60 - 10 / 60 : null,
     hab, eatGo: eatAndGo(mem), lastMeal: meals.length ? meals[meals.length - 1] : null, lunchDone: lunchDoneBy(trips, nowTs) || (!state.out && stage === 'lunchVisit'),
     tripsToday: today.length, dinnerHomeToday, chapters: chs};
+}
+
+// ---------------------------------------------------------------- LeoCast: a full forecast curve
+// Instead of one time, predict the probability that his next move lands in each 5-minute slot ahead
+// (out: up to 18 h; home: until midnight, plus "stays in"). Two members, blended:
+//   analog: past chapters like this one (same part of his day, similar clock time, recent days more,
+//           and only ones that had already lasted this long), each spread with a small time kernel
+//   hazard: the clock-time logistic hazards from forecast.json
+// Then an honesty map (PIT recalibration, Kuleshov et al. 2018) learned from the self-check makes every
+// number read off the curve calibrated: the most likely hour, a second possibility, "home by" times.
+const BIN = 5;
+// chosen by analysis/leocast_backtest.js (log score + CRPS, rolling origin, 18 Nov - 1 Dec): 25% analog, 75% hazard
+const LEOCAST = {alpha: .25, sigma: 1.5};
+// "X% in this hour" was honest up to ~60% as it comes; above that it came true only ~60% of the time
+const winHonest = p => p <= .6 ? p : .6 + (p - .6) * .15;
+function analogCurve(chs, out, stage, el, nowH, date, nb, sig) {
+  const ref = dayIndex(date), p = new Float64Array(nb + 1);
+  const pool = chs.filter(c => c.out === out && c.dur > el); let tot = 0;
+  for (const c of pool) {
+    const at = ukAt(c.start).h + el / 60, d = Math.abs(((at - nowH) + 36) % 24 - 12);
+    const w = Math.pow(.5, Math.max(0, ref - dayIndex(c.date)) / HALF_LIFE) * (c.stage === stage ? 1 : STAGE_W) * Math.exp(-.5 * (d / sig) ** 2);
+    if (w < 1e-6) continue; tot += w;
+    const rem = c.dur - el;
+    if (!out && c.staysIn && rem >= nb * BIN - 1) { p[nb] += w; continue; }
+    if (rem >= nb * BIN) { p[nb] += w; continue; }
+    const bw = Math.max(10, .12 * rem), lo = Math.max(0, Math.floor((rem - 3 * bw) / BIN)), hi = Math.min(nb - 1, Math.ceil((rem + 3 * bw) / BIN));
+    let z = 0; const k = []; for (let i = lo; i <= hi; i++) { const v = Math.exp(-.5 * (((i + .5) * BIN - rem) / bw) ** 2); k.push(v); z += v; }
+    for (let i = lo; i <= hi; i++) p[i] += w * k[i - lo] / z;
+  }
+  if (tot < 1e-9) return null;
+  for (let i = 0; i <= nb; i++) p[i] /= tot;
+  return p;
+}
+function hazardCurve(F, out, startH, el, date, sunsetH, nb) {
+  const Mo = F && F.model; if (!Mo) return null;
+  const we = [0, 6].includes(new Date(date + 'T12:00:00Z').getUTCDay()) ? 1 : 0, p = new Float64Array(nb + 1), now = startH + el / 60;
+  let surv = 1, d = el;
+  for (let i = 0; i < nb; i += 3) { const s = now + i * BIN / 60, tt = s * 2 * Math.PI / 24;
+    const x = {c1: Math.cos(tt), s1: Math.sin(tt), c2: Math.cos(2 * tt), s2: Math.sin(2 * tt), weekend: we, sunset: sunsetH - s, dur: Math.log1p(d)};
+    const q = hazP(out ? Mo.return : Mo.leave, x), m = surv * q; surv -= m; d += 15;
+    for (let j = 0; j < 3 && i + j < nb; j++) p[i + j] = m / 3; }
+  p[nb] = Math.max(0, surv); return p;
+}
+function leocast(F, chs, out, stage, el, nowH, date, cap, sunsetH, startH, opt) {
+  const nb = Math.max(1, Math.floor((out ? 18 * 60 : cap) / BIN)), a = (opt && opt.alpha) ?? .5, sig = (opt && opt.sigma) ?? 2;
+  const A = analogCurve(chs, out, stage, el, nowH, date, nb, sig), H = hazardCurve(F, out, startH, el, date, sunsetH, nb);
+  if (!A && !H) return null;
+  const p = new Float64Array(nb + 1); for (let i = 0; i <= nb; i++) p[i] = A && H ? a * A[i] + (1 - a) * H[i] : (A || H)[i];
+  return {p, nb};
+}
+// CDF on the grid (cdf[i] = P(move within the first i slots)); cal = honesty map applied to it
+function curveCdf(p, nb, cal) { const c = new Float64Array(nb + 2); for (let i = 0; i <= nb; i++) c[i + 1] = c[i] + p[i]; if (cal) for (let i = 0; i <= nb + 1; i++) c[i] = cal(c[i]); return c; }
+// what the card needs from a curve: the most likely window, a second possibility, "by" times, stays in
+function readCurve(cv, cal, nowH, out, win) {
+  const W = Math.round((win || 60) / BIN), {p, nb} = cv, c = curveCdf(p, nb, cal), P = (i, j) => c[Math.min(j, nb)] - c[Math.max(0, i)];
+  let best = 0, bi = 0; for (let i = 0; i + W <= nb; i++) { const v = P(i, i + W); if (v > best) { best = v; bi = i; } }
+  let alt = null; for (let i = 0; i + W <= nb; i++) { if (Math.abs(i - bi) < 2 * W) continue; const v = P(i, i + W); if (v >= .15 && (!alt || v > alt.p)) alt = {from: nowH + i * BIN / 60, to: nowH + (i + W) * BIN / 60, p: v}; }
+  // a real second group only if there's a dip between them
+  if (alt) { const a0 = Math.min(bi, (alt.from - nowH) * 60 / BIN), a1 = Math.max(bi, (alt.from - nowH) * 60 / BIN); let dip = 1;
+    for (let i = a0 + W; i + W <= a1; i++) dip = Math.min(dip, P(i, i + W)); if (dip > .5 * Math.min(best, alt.p)) alt = null; }
+  let med = null; for (let i = 0; i <= nb; i++) if (c[i + 1] >= .5) { med = i * BIN + BIN / 2; break; }
+  const by = h => { const k = Math.round((h - nowH) * 60 / BIN); return k <= 0 ? 0 : P(0, k); };
+  return {win: {from: nowH + bi * BIN / 60, to: nowH + (bi + W) * BIN / 60, p: best}, alt, by, med, pStay: out ? 0 : 1 - c[nb], cdf: c};
 }
 
 // ---------------------------------------------------------------- the feedback loop
@@ -298,7 +366,7 @@ const shrinkP = cp => (cp.p30 * cp.eff + .32 * 6) / (cp.eff + 6);
 function selfCheck(F, mem, todayDate, sunsetH) {
   const key = mem.trips.length + '|' + todayDate;
   if (MIND.check && MIND.checkKey === key) return MIND.check;
-  const T = mem.trips, out = [], st = [];
+  const T = mem.trips, out = [], st = [], pits = [], wins = [];
   const days = []; for (let i = 21; i >= 1; i--) days.push(new Date(Date.parse(todayDate + 'T12:00:00Z') - i * 864e5).toISOString().slice(0, 10));
   for (const date of days) {
     const noon = Date.parse(date + 'T12:00:00Z') / 1000, d0 = noon - ukAt(noon).h * 3600;
@@ -315,15 +383,21 @@ function selfCheck(F, mem, todayDate, sunsetH) {
       const cp = clockRemaining(chs, isOut, stage, el, h, date, cap, null, {sigma: 2, center: r.med});
       if (cp) out.push([shrinkP(cp), Math.abs(Math.min(r.med, 360) - Math.min(truth, 360)) <= 30 ? 1 : 0, date, stage]);
       if (!isOut && h >= 16 && r.pStay != null) st.push([r.pStay, truth >= cap - 1 ? 1 : 0, date]);
+      const cv = leocast(F, chs, isOut, stage, el, h, date, cap, sunsetH, ukAt(since).h, LEOCAST);
+      if (cv) { const {p, nb} = cv, k = (!isOut && truth >= cap - 1) || truth >= nb * BIN ? nb : Math.min(nb - 1, Math.floor(truth / BIN)), c = curveCdf(p, nb, null);
+        pits.push(c[k] + p[k] / 2);
+        if (isOut || truth < cap - 1) { const rr = readCurve(cv, null, h, isOut, 60), at = h + truth / 60; wins.push([at >= rr.win.from && at < rr.win.to ? 1 : 0, date]); } }
     }
   }
   const mean = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
   const base = mean(out.map(x => x[1])) ?? .3, sbase = mean(st.map(x => x[1])) ?? .5;
   const fS = isoMap(out.map(x => [x[0], x[1]]), base) || (x => x), fT = isoMap(st.map(x => [x[0], x[1]]), sbase) || (x => x);
   const wk = (a, b) => mean(out.filter(x => dayIndex(todayDate) - dayIndex(x[2]) > a && dayIndex(todayDate) - dayIndex(x[2]) <= b).map(x => x[1]));
+  const U = pits.slice().sort((a, b) => a - b), pit = x => { let lo = 0, hi = U.length; while (lo < hi) { const m = (lo + hi) >> 1; if (U[m] <= x) lo = m + 1; else hi = m; } return (lo + 20 * x) / (U.length + 20); };
+  const wk2 = (a, b) => mean(wins.filter(x => dayIndex(todayDate) - dayIndex(x[1]) > a && dayIndex(todayDate) - dayIndex(x[1]) <= b).map(x => x[0]));
   MIND.checkKey = key;
   return MIND.check = {sure: x => Math.max(.02, Math.min(.98, fS(x))), stay: x => Math.max(.02, Math.min(.98, fT(x))),
-    n: out.length, thisWeek: wk(0, 7), lastWeek: wk(7, 14), stayRight: mean(st.map(x => (x[0] >= .5 ? 1 : 0) === x[1] ? 1 : 0)),
+    n: out.length, pit, hourThisWeek: wk2(0, 7), hourLastWeek: wk2(7, 14), thisWeek: wk(0, 7), lastWeek: wk(7, 14), stayRight: mean(st.map(x => (x[0] >= .5 ? 1 : 0) === x[1] ? 1 : 0)),
     byStage: Object.fromEntries([...new Set(out.map(x => x[3]))].map(k => { const g = out.filter(x => x[3] === k); return [k, {hit: mean(g.map(x => x[1])), n: g.length}]; }))};
 }
 
@@ -398,6 +472,9 @@ function learned(mem, todayDate) {
   return {stages: out, trips: mem.trips.length, days: new Set(mem.trips.map(t => ukAt(t[0]).date)).size};
 }
 // The forecast card's "next up" item, shared so the card and the brain always say the same thing.
+function winText(M,what){ if(!M.win) return '';
+  const w=M.win, t=`Most likely ${what==='home'?'home':'out again'} between ${fmt(w.from)} and ${fmt(w.to)}.`;
+  return M.alt?`${t} If not, probably ${fmt(M.alt.from)}–${fmt(M.alt.to)} (${Math.round(100*M.alt.p)}%).`:t; }
 function cardCore(M){
   const h=M.h, B=M.at, hi=M.atHi, hab=M.hab, dinnerH=hab.dinner??19.25;
   const lunchOn=hab.lunch!=null&&hab.lunchDays>=Math.ceil(hab.of/2);
@@ -412,10 +489,10 @@ function cardCore(M){
     if(B==null) return {label:'Next up',what:'He\'s out exploring',why:'Not enough history for this time of day yet.'};
     if(M.stage==='morning'&&!M.lunchDone){
       if(B<10.75) return h<B?{label:'Snack',what:`He'll pop in around <em>${fmt((B))}</em>`,why:'Probably for a quick bite before heading out again.',at:(B)}:late('Snack');
-      if(lunchOn&&B<16.5) return h<B?{label:'Lunch',what:`Get lunch ready for <em>${fmt((B-10/60))}</em>`,why:`He should be home around ${fmt((B))}${by()}. He's come in for lunch on ${hab.lunchDays} of the last ${hab.of} days.`,at:(B-10/60)}:late('Lunch');
+      if(lunchOn&&B<16.5) return h<B?{label:'Lunch',what:`Get lunch ready for <em>${fmt(M.readyAt)}</em>`,why:`${winText(M,'home')} He's come in for lunch on ${hab.lunchDays} of the last ${hab.of} days.`,at:M.readyAt}:late('Lunch');
     }
-    if(M.stage==='stroll'&&M.dinnerHomeToday) return h<hi?{label:'Bedtime',what:`Check he's back by <em>${fmt((hi))}</em>`,why:`He's on an evening stroll. Probably home around ${fmt((B))}.`,at:(hi)}:late('Bedtime');
-    return h<B?{label:'Dinner',what:`Get it ready for <em>${fmt((B-10/60))}</em>`,why:`He should be home around ${fmt((B))}${by()}.`,at:(B-10/60)}:late('Dinner');
+    if(M.stage==='stroll'&&M.dinnerHomeToday) return h<hi?{label:'Bedtime',what:`Check he's back by <em>${fmt((hi))}</em>`,why:`He's on an evening stroll. ${winText(M,'home')}`,at:(hi)}:late('Bedtime');
+    return h<B?{label:'Dinner',what:`Get it ready for <em>${fmt(M.readyAt)}</em>`,why:winText(M,'home'),at:M.readyAt}:late('Dinner');
   }
   // home
   const justIn=h-M.sinceH<.75, goesAt=M.staysIn?null:B;
@@ -445,6 +522,6 @@ function cardFrom(M){
   const c=pl?{...c0,note:`${MEAL[pl.code]||'Meal'} noted for his ${fmt(ukAt(pl.from).h)}–${fmt(ukAt(pl.to).h)} visit home.`}:c0; if(/Breakfast/.test(c.label)) return c;
   const stays=!M.out&&M.staysIn&&/in for the night|stay in/.test((c.what||'')+(c.why||''));
   const p=stays?M.pStay:M.sure; if(p==null) return c;
-  return {...c,conf:Math.round(100*p),confText:stays?'sure he stays in':'sure, give or take 30 min'};
+  return {...c,conf:Math.round(100*p),confText:stays?'sure he stays in':M.out?'chance he\'s home in that hour':'chance he heads out in that hour'};
 }
 // ==/MIND==

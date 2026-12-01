@@ -166,7 +166,7 @@ function voice(M,prev){
   if(M.out){
     ev=(prev&&!prev.out)||M.elapsed<10?`He went out`:`Out for ${dur(M.elapsed)}`;
     p=`${M.stage==='morning'&&!M.lunchDone&&M.at<16.5&&M.hab.lunchDays>=4?'This is his morning trip, and he usually comes in for lunch. ':M.stage==='stroll'?'An evening stroll. ':''}`+
-      `I think he'll be home around <b>${g}</b> (${Math.round(100*M.sure)}% sure, give or take 30 min), almost certainly by ${hi}.`;
+      (M.win?`Most likely home between <b>${fmt(M.win.from)}</b> and <b>${fmt(M.win.to)}</b> (${Math.round(100*M.win.p)}%)${M.alt?`, or else ${fmt(M.alt.from)}–${fmt(M.alt.to)} (${Math.round(100*M.alt.p)}%)`:''}; almost certainly by ${hi}.`:`I think he'll be home around <b>${g}</b>.`);
     if(moved>0) p+=` I've pushed it later: ${M.h>sunsetOn(M.u.date)+.25?'it\'s dark and he\'s still out, and nights like this tend to run long':'trips that last this long usually keep going a while'}.`;
     if(moved<0) p+=` That's earlier than I thought, because ${M.stage==='afternoon'?'after lunch his trips end in the evening':'of how trips like this usually go'}.`;
   } else {
@@ -197,8 +197,9 @@ function draw(){
 
   // ---- right now
   const goes=M.staysIn?null:M.at;
-  const big=M.out?`I think Leo will be home around <em>${fmt(M.at)}</em>. <span style="font-size:.55em;color:var(--ink-2)">${Math.round(100*M.sure)}% sure</span>`
-    :goes&&goes<23?`Leo's home. I think he'll head out again around <em>${fmt(goes)}</em>. <span style="font-size:.55em;color:var(--ink-2)">${Math.round(100*M.sure)}% sure</span>`:`Leo's home, and I think he's <em>in for the night</em>. <span style="font-size:.55em;color:var(--ink-2)">${Math.round(100*M.pStay)}% sure</span>`;
+  const pc=x=>`<span style="font-size:.55em;color:var(--ink-2)">${Math.round(100*x)}% chance</span>`;
+  const big=M.out&&M.win?`Most likely home <em>${fmt(M.win.from)}–${fmt(M.win.to)}</em>. ${pc(M.win.p)}`:M.out?`I think Leo will be home around <em>${fmt(M.at)}</em>.`
+    :goes&&goes<23&&M.win?`Leo's home. Most likely out again <em>${fmt(M.win.from)}–${fmt(M.win.to)}</em>. ${pc(M.win.p)}`:`Leo's home, and I think he's <em>in for the night</em>. <span style="font-size:.55em;color:var(--ink-2)">${Math.round(100*M.pStay)}% sure</span>`;
   const V=voice(M,null);
   const lo=Math.min(M.h,M.at??M.h), x1=Math.max((M.atHi??M.h+2)+.5,M.h+2);
   const X=h=>12+(h-Math.floor(lo))/(Math.ceil(x1)-Math.floor(lo))*576;
@@ -208,9 +209,11 @@ function draw(){
     <line x1="${X(M.at)}" x2="${X(M.atHi)}" y1="18" y2="18" stroke="var(--violet)" stroke-opacity=".45" stroke-width="6" stroke-linecap="round"/>
     <line x1="${X(M.h)}" x2="${X(M.at)}" y1="18" y2="18" stroke="var(--cyan)" stroke-width="6" stroke-linecap="round"/>
     <circle cx="${X(M.h)}" cy="18" r="6" fill="var(--bg)" stroke="var(--ink)" stroke-width="2"/><circle cx="${X(M.at)}" cy="18" r="7" fill="var(--cyan)"/>
-    <text x="${X(M.h)}" y="42" text-anchor="middle">now</text><text x="${X(M.at)}" y="42" text-anchor="middle">likely ${fmt(M.at)}</text>
+    ${M.win?`<rect x="${X(M.win.from)}" y="12" width="${Math.max(4,X(M.win.to)-X(M.win.from))}" height="12" rx="6" fill="var(--cyan)" opacity=".35"/>`:''}<text x="${X(M.h)}" y="42" text-anchor="start">now</text><text x="${X(M.at)}" y="42" text-anchor="middle">likely ${M.win?fmt(M.win.from)+'–'+fmt(M.win.to):fmt(M.at)}</text>
     <text x="${Math.min(570,X(M.atHi))}" y="42" text-anchor="middle">surely by ${fmt(M.atHi)}</text></svg></div>`;}
-  nowp.innerHTML=`<p class="k">Right now · <span class="chip ${M.out?'out':'home'}"><i></i>${M.out?'Out':'Home'} since ${fmt(M.sinceH)}</span></p><p class="big">${big}</p>${range}<p class="say">${V.p.replace(/<\/?b>/g,'')}</p>${(()=>{const c=cardFrom(M);const ask=isOwner()&&live?askWhat(M,(L.heard_ago_s>=0?L.heard_ago_s/60:0)+(Date.now()-L.ts)/60000,ANS.filter(a=>Date.now()/1000-a.ts<6*3600).map(a=>a.code)):null;
+  const ladder=M.out&&M.by?[1,2,3,5].map(dh=>{const t=Math.ceil(M.h+dh);return t<=27?`<span class="tag">home by ${fmt(t)}: ${Math.round(100*M.by(t))}%</span>`:''}).join(''):'';
+  const altLine=M.alt?`<p class="say">Or, if not: <b>${fmt(M.alt.from)}–${fmt(M.alt.to)}</b> (${Math.round(100*M.alt.p)}%). His trips like this one split into two groups.</p>`:'';
+  nowp.innerHTML=`<p class="k">Right now · <span class="chip ${M.out?'out':'home'}"><i></i>${M.out?'Out':'Home'} since ${fmt(M.sinceH)}</span></p><p class="big">${big}</p>${altLine}${ladder?`<div class="tags" style="margin:8px 0 4px">${ladder}</div>`:''}${range}<p class="say">${V.p.replace(/<\/?b>/g,'')}</p>${(()=>{const c=cardFrom(M);const ask=isOwner()&&live?askWhat(M,(L.heard_ago_s>=0?L.heard_ago_s/60:0)+(Date.now()-L.ts)/60000,ANS.filter(a=>Date.now()/1000-a.ts<6*3600).map(a=>a.code)):null;
     return (ask?`<div class="askb"><b>${ask.q}</b><span>${ask.why} Your answer helps me be surer.</span><div>${ask.a.map(([t,c])=>`<button data-code="${c}" data-q="${ask.id}">${t}</button>`).join('')}</div></div>`:'')+`<p class="say" style="margin-top:10px"><span class="chip">Forecast card · ${c.label}</span> ${c.what.replace(/<\/?em>/g,'')}${c.conf!=null?` · ${c.conf}% ${c.confText}`:''}</p>`+(c.note?`<p class="say" style="margin-top:6px">🍽️ ${c.note}</p>`:'')})()}`;
 
   nowp.querySelectorAll('.askb button').forEach(b=>b.onclick=async()=>{b.parentNode.innerHTML='Thanks, thinking again…';ANS.push(await sendAnswer(b.dataset.code,b.dataset.q));draw();});
@@ -254,7 +257,7 @@ function draw(){
   for(const k of ['morning','afternoon','lunchVisit','evening','stroll']){const s=Ln.stages[k]; if(!s||s.now==null) continue;
     const d=s.weekAgo!=null?Math.round(s.now-s.weekAgo):null;
     row(`A typical ${STAGE_NAME[k]}`,d==null?'new this week':d===0?'same as a week ago':`${Math.abs(d)} min ${d>0?'longer':'shorter'} than a week ago`,`${dur(s.now)} ${d?`<span class="${d>0?'up':'down'}">${d>0?'↑':'↓'}</span>`:''}`);}
-  const C=M.check; if(C&&C.n) li.unshift(`<li><div>Checking myself against reality<small>Every time this page opens I replay the last 3 weeks (${C.n} moments) and compare what I'd have said with what Leo did, then re-tune my % so it stays honest.</small></div><span class="v">${C.thisWeek!=null?Math.round(100*C.thisWeek)+'% within 30 min this week':''}${C.lastWeek!=null?`<br><small style="display:inline">last week ${Math.round(100*C.lastWeek)}%</small>`:''}</span></li>`);
+  const C=M.check; if(C&&C.n) li.unshift(`<li><div>Checking myself against reality<small>Every time this page opens I replay the last 3 weeks (${C.n} moments) and compare what I'd have said with what Leo did, then re-tune my % so it stays honest.</small></div><span class="v">${C.hourThisWeek!=null?Math.round(100*C.hourThisWeek)+'% in my likely hour this week':''}${C.hourLastWeek!=null?`<br><small style="display:inline">last week ${Math.round(100*C.hourLastWeek)}%</small>`:''}</span></li>`);
   const r=Object.entries(ref).filter(([,v])=>v.n>=5).map(([k,v])=>`${STAGE_NAME[k]}: ${v.use==='stages'?'my chapter memory':'the clock model'} (${Math.min(v.stages,v.hazard)} min avg)`);
   if(r.length) li.push(`<li><div>Which method I trust where<small>${r.join(' · ')}</small></div><span class="v">re-checked every load</span></li>`);
   document.getElementById('learn').innerHTML=li.join('');
