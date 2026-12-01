@@ -294,7 +294,7 @@ function selfCheck(F, mem, todayDate, sunsetH) {
       const r = isOut ? clockRemaining(chs, true, stage, el, h, date, cap, null, {sigma: 2}) : hazardRemaining(F, false, ukAt(since).h, el, date, sunsetH, cap);
       if (!r || r.med == null) continue;
       const cp = clockRemaining(chs, isOut, stage, el, h, date, cap, null, {sigma: 2, center: r.med});
-      if (cp) out.push([shrinkP(cp), Math.abs(Math.min(r.med, 360) - Math.min(truth, 360)) <= 30 ? 1 : 0, date]);
+      if (cp) out.push([shrinkP(cp), Math.abs(Math.min(r.med, 360) - Math.min(truth, 360)) <= 30 ? 1 : 0, date, stage]);
       if (!isOut && h >= 16 && r.pStay != null) st.push([r.pStay, truth >= cap - 1 ? 1 : 0, date]);
     }
   }
@@ -304,7 +304,8 @@ function selfCheck(F, mem, todayDate, sunsetH) {
   const wk = (a, b) => mean(out.filter(x => dayIndex(todayDate) - dayIndex(x[2]) > a && dayIndex(todayDate) - dayIndex(x[2]) <= b).map(x => x[1]));
   MIND.checkKey = key;
   return MIND.check = {sure: x => Math.max(.02, Math.min(.98, fS(x))), stay: x => Math.max(.02, Math.min(.98, fT(x))),
-    n: out.length, thisWeek: wk(0, 7), lastWeek: wk(7, 14), stayRight: mean(st.map(x => (x[0] >= .5 ? 1 : 0) === x[1] ? 1 : 0))};
+    n: out.length, thisWeek: wk(0, 7), lastWeek: wk(7, 14), stayRight: mean(st.map(x => (x[0] >= .5 ? 1 : 0) === x[1] ? 1 : 0)),
+    byStage: Object.fromEntries([...new Set(out.map(x => x[3]))].map(k => { const g = out.filter(x => x[3] === k); return [k, {hit: mean(g.map(x => x[1])), n: g.length}]; }))};
 }
 
 // ---------------------------------------------------------------- asking you
@@ -346,6 +347,27 @@ async function sendAnswer(code, qid) {
   saveMine({ts: a.ts / 1000, code});
   try { await fetch(ANSWER_URL, {method: 'POST', body: JSON.stringify(a)}); } catch (_) {}
   return {ts: a.ts / 1000, code};
+}
+
+// What it needs from you: worked out from its own weak spots (the self-check) and what's missing from memory.
+// Each item says what to do, why, and how much evidence it has so far.
+function needs(M, mem, todayDate) {
+  const C = M.check || {}, B = C.byStage || {}, wk = t => Date.parse(todayDate + 'T12:00:00Z') / 1000 - t[0] < 7 * 86400;
+  const count = re => mem.tags.filter(t => re.test(t[1]) && wk(t)).length;
+  const pct = x => x == null ? '?' : Math.round(100 * x) + '%';
+  const out = [];
+  const meals = count(/^F|^N$/), eg = M.eatGo;
+  out.push({prio: (B.lunchVisit ? 1 - B.lunchVisit.hit : .7) + (meals < 5 ? .5 : 0), icon: '🍽️', do: 'Tap “Fed: lunch / dinner” when he eats (or “Didn’t eat”)',
+    why: `When he's home at lunch I'm within 30 min only ${pct(B.lunchVisit && B.lunchVisit.hit)} of the time. After a tagged meal he's usually out again in ~${eg ? Math.round(eg.med) : 11} min, but I only had ${meals} meal tag${meals === 1 ? '' : 's'} this week${eg ? ` (${eg.n} to learn from in total)` : ''}. Aim for every meal.`});
+  const doors = count(/^[IX]$/);
+  out.push({prio: (B.afternoon ? 1 - B.afternoon.hit : .7) * .8 + (doors < 3 ? .3 : 0), icon: '🔑', do: 'Tap “Let him in” / “Let him out” at the door',
+    why: `He has no cat flap, so “home” really means “let in”. My calls on his trips are within 30 min ${pct(B.afternoon && B.afternoon.hit)} of the time; door tags (${doors} this week) teach me his real arrival times instead of when the tracker first hears him.`});
+  const where = count(/^[UO]$/);
+  out.push({prio: (B.evening ? 1 - B.evening.hit : .6) * .7 + (where < 2 ? .25 : 0), icon: '🌳', do: 'Tap “He’s outside” when he leaves, “He’s upstairs” if I say he’s out but he isn’t',
+    why: `The tracker takes 30 minutes to be sure he's gone, and upstairs can look like “out”. ${C.stayRight != null ? `I call “stays in tonight” right ${pct(C.stayRight)} of the time. ` : ''}${where} where-is-he tag${where === 1 ? '' : 's'} this week.`});
+  const days = new Set(mem.trips.map(t => ukAt(t[0]).date)).size;
+  if (days < 42) out.push({prio: .2, icon: '📅', do: 'Nothing, just time', why: `I have ${days} days of memory. Around 6 weeks I can switch on the “how his day has gone so far” patterns (they don't beat the simple model yet).`});
+  return out.sort((a, b) => b.prio - a.prio);
 }
 
 // what Leo's mind learned: chapter medians now vs a week ago (for the brain page)

@@ -59,6 +59,7 @@ __CATCSS__
     <div class="what">Checking on Leo…</div>
   </section>
   <p class="fresh" id="fresh"></p>
+  <p class="fresh" id="help"></p>
   <p class="fresh"><a href="log/" style="color:inherit">🧠 What Leo's brain is thinking →</a></p>
 </main>
 <script>
@@ -160,6 +161,7 @@ function decide(F){
   const sunsetH=toH((SUN[date]||(F.today&&F.today.weather)||{}).sunset)||16;
   const W=withAnswers(memoryNow(),L,ANS);
   const M=think(F,W.mem,Date.now()/1000,W.state,sunsetH);
+  try{const nd=needs(M,W.mem,date)[0];const el=document.getElementById('help');if(el&&nd&&isOwner())el.innerHTML=`${nd.icon} <b>Help me get surer:</b> ${nd.do}. <a href="log/" style="color:inherit">Why?</a>`;}catch(_){}
   const c=cardFrom(M); c.ask=isOwner()?askWhat(M,(L.heard_ago_s>=0?L.heard_ago_s/60:0)+(Date.now()-L.ts)/60000,ANS.filter(a=>Date.now()/1000-a.ts<6*3600).map(a=>a.code)):null; return c;
 }
 

@@ -77,6 +77,7 @@ td small{display:block;color:var(--muted);font-size:.76rem}
 .ok{color:var(--home)} .meh{color:var(--out)} .bad{color:var(--warn)}
 .score{display:flex;gap:14px;flex-wrap:wrap;margin-top:12px;font:500 .8rem var(--f-mono);color:var(--ink-2)}
 .fresh{font:500 .76rem var(--f-mono);color:var(--muted);margin:0}
+.needs{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px}.needs li{display:grid;grid-template-columns:34px 1fr;gap:10px}.needs .ic{font-size:1.4rem}.needs b{font-weight:600}.needs p{margin:2px 0 0;color:var(--ink-2);font-size:.92rem}
 .askb{margin-top:14px;border:1px solid var(--cyan);border-radius:16px;padding:12px 14px;display:flex;flex-direction:column;gap:4px;box-shadow:0 0 22px var(--glow)}
 .askb b{font-family:var(--f-display);font-size:1.1rem}.askb span{color:var(--ink-2);font-size:.9rem}
 .askb div{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}.askb button{font:600 .95rem var(--f-body);padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
@@ -92,6 +93,8 @@ a{color:inherit}
   </section>
 
   <section class="panel" id="nowp"><p class="k">Right now</p><p class="big">Listening for Leo…</p></section>
+
+  <section class="panel"><p class="k">What I need from you</p><p class="say" style="margin-bottom:10px">The fastest ways to make my % higher, worked out from where I've been wrong. Top one first.</p><ol class="needs" id="needs"></ol></section>
 
   <section class="panel"><p class="k">Today's chapters</p><div class="chapters" id="chapters"></div></section>
 
@@ -235,6 +238,9 @@ function draw(){
       out.push({t,...v}); }
     prev=m; }
   document.getElementById('stream').innerHTML=out.reverse().map(x=>`<li class="th ${x.cls}"><time>${fmt(ukAt(x.t).h)}</time><div class="b"><div class="ev">${x.ev}</div><p>${x.p}</p>${x.tags?`<div class="tags">${x.tags}</div>`:''}</div></li>`).join('')||'<li class="empty">Nothing to think about yet today.</li>';
+
+  // ---- what I need from you
+  document.getElementById('needs').innerHTML=needs(M,mem,u.date).map(n=>`<li><span class="ic">${n.icon}</span><div><b>${n.do}</b><p>${n.why}</p></div></li>`).join('');
 
   // ---- what I've learned
   const Ln=learned(mem,u.date), ref=M.ref, H=M.hab;
