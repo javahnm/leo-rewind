@@ -44,6 +44,9 @@ h1{font-family:var(--f-display);font-weight:800;font-size:1.6rem;margin:0;letter
 .why{font-size:1.1rem;color:var(--ink-2)}
 .count{font-size:.95rem;color:var(--muted)}
 .fresh{font-size:.82rem;color:var(--muted)}
+.ask{margin-top:6px;border-top:1px solid var(--line);padding-top:14px;display:flex;flex-direction:column;gap:6px}
+.ask b{font-family:var(--f-display);font-size:1.15rem}.ask span{color:var(--ink-2);font-size:.95rem}
+.ask div{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}.ask button{font:600 1rem var(--f-body);padding:10px 16px;border-radius:999px;border:1px solid var(--line);background:var(--page);color:var(--ink);cursor:pointer}
 __CATCSS__
 </style>
 </head>
@@ -77,22 +80,24 @@ const STALE_MIN=150;
 const isStale=F=>(Date.now()-new Date(F.generated))/60000>STALE_MIN;
 // Live status straight from the scanner (it posts on every out/home change + every 20 min).
 const LIVE_URL='https://ntfy.sh/leo-live-8texlivbayux3f4mkn9d/json?poll=1&since=12h';
-let L=null, LH=[], BM=null;  // latest status, today's status history, the board's memory
+let L=null, LH=[], BM=null, ANS=[];  // ...and your answers to its questions  // latest status, today's status history, the board's memory
 const liveFresh=()=>!!(L&&Date.now()-L.ts<45*60000);
 const ukHM=ms=>new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(ms));
 async function loadLive(){
   try{
     const txt=await (await fetch(LIVE_URL,{cache:'no-store'})).text();
-    let best=null; const hist=[];
+    let best=null; const hist=[], ans=[];
     for(const line of txt.split('\n')){
       let e,m; try{e=JSON.parse(line);m=JSON.parse(e.message)}catch(_){continue}
       // only well-formed status messages; anything else on the channel is ignored
+      {const an=e.event==='message'&&parseAnswer(m);if(an){ans.push(an);continue}}
       if(e.event==='message'&&m&&m.v===2&&m.k==='mem'&&typeof m.ts==='number'&&m.ts<Date.now()+120000){const b=parseBoardMem(m);if(b&&(!BM||b.ts>BM.ts))BM=b;continue}
       if(e.event!=='message'||!m||m.v!==1||typeof m.away!=='boolean'||typeof m.ts!=='number'||m.ts>Date.now()+120000||m.ts<Date.now()-864e5) continue;
       hist.push(m);
       if(!best||m.ts>best.ts) best=m;
     }
-    hist.sort((a,b)=>a.ts-b.ts);     LH=cleanLive(hist); if(LH.length) best={...LH[LH.length-1],ts:hist[hist.length-1].ts};
+    hist.sort((a,b)=>a.ts-b.ts);     ANS=ans.concat(loadMine().filter(x=>!ans.some(y=>Math.abs(y.ts-x.ts)<5&&y.code===x.code)));
+    LH=cleanLive(hist); if(LH.length) best={...LH[LH.length-1],ts:hist[hist.length-1].ts};
     if(best){L=best;render();}
   }catch(_){}
 }
@@ -153,8 +158,9 @@ function decide(F){
   if(!liveFresh()){ const T=todayBase(F,date); if(!T) return {label:'Next up',what:'Waiting for fresh data',why:'The forecast will be back shortly.'};
     return byClock(T,h,toH(H.snack),toH(H.bedtime)||21.5,F,date); }
   const sunsetH=toH((SUN[date]||(F.today&&F.today.weather)||{}).sunset)||16;
-  const M=think(F,memoryNow(),Date.now()/1000,{out:L.away,since:L.since>0?L.since/1000:null},sunsetH);
-  return cardFrom(M);
+  const W=withAnswers(memoryNow(),L,ANS);
+  const M=think(F,W.mem,Date.now()/1000,W.state,sunsetH);
+  const c=cardFrom(M); c.ask=isOwner()?askWhat(M,(L.heard_ago_s>=0?L.heard_ago_s/60:0)+(Date.now()-L.ts)/60000,ANS.filter(a=>Date.now()/1000-a.ts<6*3600).map(a=>a.code)):null; return c;
 }
 
 function byClock(T,h,snack,bed,F,date){  // live data paused: follow his usual day
@@ -179,7 +185,8 @@ function render(){
   else if(T&&T.since){pill.hidden=false;pill.className=`now ${T.state}`;pill.querySelector('span').textContent=`${T.state==='out'?'Out':'Home'} since ${fmt(toH(T.since))}`;}
   const el=document.getElementById('next');
   el.className='next'+(n.warn?' warn':'');
-  el.innerHTML=`<span class="label">Next up · ${n.label}</span><div class="what">${n.what}</div>${n.why?`<p class="why">${n.why}</p>`:''}${n.conf!=null?`<p class="count"><b style="color:var(--ink)">${n.conf}%</b> ${n.confText}${n.at!=null&&n.at>h?` · ${inT(h,n.at)}`:''}</p>`:n.at!=null&&n.at>h?`<p class="count">${inT(h,n.at)}</p>`:''}`;
+  el.innerHTML=`<span class="label">Next up · ${n.label}</span><div class="what">${n.what}</div>${n.why?`<p class="why">${n.why}</p>`:''}${n.conf!=null?`<p class="count"><b style="color:var(--ink)">${n.conf}%</b> ${n.confText}${n.at!=null&&n.at>h?` · ${inT(h,n.at)}`:''}</p>`:n.at!=null&&n.at>h?`<p class="count">${inT(h,n.at)}</p>`:''}`+(n.ask?`<div class="ask"><b>${n.ask.q}</b><span>${n.ask.why} Your answer helps me be surer.</span><div>${n.ask.a.map(([t,c])=>`<button data-code="${c}" data-q="${n.ask.id}">${t}</button>`).join('')}</div></div>`:'');
+  el.querySelectorAll('.ask button').forEach(b=>b.onclick=async()=>{b.parentNode.innerHTML='Thanks, updating…';ANS.push(await sendAnswer(b.dataset.code,b.dataset.q));render();});
   const age=Math.round((Date.now()-new Date(F.generated))/60000);
   document.getElementById('fresh').textContent=stale?`Following his usual routine. Live updates paused (last one ${age<1440?Math.round(age/60)+' h':Math.round(age/1440)+' days'} ago).`
     :(()=>{const a2=liveFresh()?Math.round((Date.now()-L.ts)/60000):age;return a2<2?'Live · just updated':`Live · updated ${a2} min ago`})();

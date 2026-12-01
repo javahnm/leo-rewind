@@ -77,6 +77,9 @@ td small{display:block;color:var(--muted);font-size:.76rem}
 .ok{color:var(--home)} .meh{color:var(--out)} .bad{color:var(--warn)}
 .score{display:flex;gap:14px;flex-wrap:wrap;margin-top:12px;font:500 .8rem var(--f-mono);color:var(--ink-2)}
 .fresh{font:500 .76rem var(--f-mono);color:var(--muted);margin:0}
+.askb{margin-top:14px;border:1px solid var(--cyan);border-radius:16px;padding:12px 14px;display:flex;flex-direction:column;gap:4px;box-shadow:0 0 22px var(--glow)}
+.askb b{font-family:var(--f-display);font-size:1.1rem}.askb span{color:var(--ink-2);font-size:.9rem}
+.askb div{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}.askb button{font:600 .95rem var(--f-body);padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
 a{color:inherit}
 .empty{color:var(--muted)}
 @media (max-width:440px){.stats{grid-template-columns:repeat(3,1fr)}.stat b{font-size:1.2rem}table{font-size:.8rem}}
@@ -111,7 +114,7 @@ const q15=x=>Math.round(x*4)/4;
 const dur=m=>{m=Math.round(m);if(m<60)return`${m} min`;const h=Math.floor(m/60),r=m%60;return `${h}h${r?` ${String(r).padStart(2,'0')}m`:''}`};
 __SIM__
 const LIVE_URL='https://ntfy.sh/leo-live-8texlivbayux3f4mkn9d/json?poll=1&since=12h';
-let F=null, L=null, LH=[], BM=null, SUN={};
+let F=null, L=null, LH=[], BM=null, SUN={}, ANS=[];
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // ---------- the neural net (decorative, seeded so it's the same each visit)
@@ -135,12 +138,14 @@ const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 // ---------- data
 async function loadAll(){
   try{F=await (await fetch(`../forecast.json?t=${Date.now()}`,{cache:'no-store'})).json()}catch(_){}
-  try{const txt=await (await fetch(LIVE_URL,{cache:'no-store'})).text(); const hist=[];
+  try{const txt=await (await fetch(LIVE_URL,{cache:'no-store'})).text(); const hist=[], ans=[];
     for(const line of txt.split('\n')){let e,m;try{e=JSON.parse(line);m=JSON.parse(e.message)}catch(_){continue}
       if(e.event!=='message'||!m||typeof m.ts!=='number'||m.ts>Date.now()+120000) continue;
+      {const an=parseAnswer(m);if(an){ans.push(an);continue}}
       if(m.v===2&&m.k==='mem'){const b=parseBoardMem(m);if(b&&(!BM||b.ts>BM.ts))BM=b;continue}
       if(m.v===1&&typeof m.away==='boolean') hist.push(m)}
     hist.sort((a,b)=>a.ts-b.ts); 
+    ANS=ans.concat(loadMine().filter(x=>!ans.some(y=>Math.abs(y.ts-x.ts)<5&&y.code===x.code)));
     LH=cleanLive(hist); L=LH.length?{...LH[LH.length-1],ts:hist[hist.length-1].ts}:null;}catch(_){}
   try{const r=await (await fetch('https://api.open-meteo.com/v1/forecast?latitude=52.04&longitude=-0.76&daily=sunset&timezone=Europe%2FLondon&past_days=8&forecast_days=1')).json();
     r.daily.time.forEach((d,i)=>SUN[d]=toH(r.daily.sunset[i].slice(11)))}catch(_){}
@@ -180,11 +185,11 @@ function draw(){
   const nowTs=Date.now()/1000, u=ukAt(nowTs);
   const fresh=document.getElementById('fresh'), nowp=document.getElementById('nowp');
   if(!F){nowp.innerHTML='<p class="k">Right now</p><p class="big">Waking up…</p>';return}
-  const mem=mergeMemory(F,BM,tripsFromLive(LH));
+  const W0=withAnswers(mergeMemory(F,BM,tripsFromLive(LH)),L,ANS), mem=W0.mem;
   const live=L&&Date.now()-L.ts<45*60000;
   // today's timeline: completed trips + the current one from the live status
   const trips=mem.trips.slice(); if(live&&L.away&&L.since>0&&!trips.some(x=>x[0]===L.since/1000)) trips.push([L.since/1000,nowTs+1]);
-  const st=live?{out:L.away,since:L.since>0?L.since/1000:null}:stateAt(trips,nowTs);
+  const st=live?(W0.state||{out:L.away,since:L.since>0?L.since/1000:null}):stateAt(trips,nowTs);
   const M=think(F,mem,nowTs,st,sunsetOn(u.date));
 
   // ---- right now
@@ -202,8 +207,10 @@ function draw(){
     <circle cx="${X(M.h)}" cy="18" r="6" fill="var(--bg)" stroke="var(--ink)" stroke-width="2"/><circle cx="${X(M.at)}" cy="18" r="7" fill="var(--cyan)"/>
     <text x="${X(M.h)}" y="42" text-anchor="middle">now</text><text x="${X(M.at)}" y="42" text-anchor="middle">likely ${fmt(M.at)}</text>
     <text x="${Math.min(570,X(M.atHi))}" y="42" text-anchor="middle">surely by ${fmt(M.atHi)}</text></svg></div>`;}
-  nowp.innerHTML=`<p class="k">Right now · <span class="chip ${M.out?'out':'home'}"><i></i>${M.out?'Out':'Home'} since ${fmt(M.sinceH)}</span></p><p class="big">${big}</p>${range}<p class="say">${V.p.replace(/<\/?b>/g,'')}</p>${(()=>{const c=cardFrom(M);return `<p class="say" style="margin-top:10px"><span class="chip">Forecast card · ${c.label}</span> ${c.what.replace(/<\/?em>/g,'')}${c.conf!=null?` · ${c.conf}% ${c.confText}`:''}</p>`})()}`;
+  nowp.innerHTML=`<p class="k">Right now · <span class="chip ${M.out?'out':'home'}"><i></i>${M.out?'Out':'Home'} since ${fmt(M.sinceH)}</span></p><p class="big">${big}</p>${range}<p class="say">${V.p.replace(/<\/?b>/g,'')}</p>${(()=>{const c=cardFrom(M);const ask=isOwner()&&live?askWhat(M,(L.heard_ago_s>=0?L.heard_ago_s/60:0)+(Date.now()-L.ts)/60000,ANS.filter(a=>Date.now()/1000-a.ts<6*3600).map(a=>a.code)):null;
+    return (ask?`<div class="askb"><b>${ask.q}</b><span>${ask.why} Your answer helps me be surer.</span><div>${ask.a.map(([t,c])=>`<button data-code="${c}" data-q="${ask.id}">${t}</button>`).join('')}</div></div>`:'')+`<p class="say" style="margin-top:10px"><span class="chip">Forecast card · ${c.label}</span> ${c.what.replace(/<\/?em>/g,'')}${c.conf!=null?` · ${c.conf}% ${c.confText}`:''}</p>`})()}`;
 
+  nowp.querySelectorAll('.askb button').forEach(b=>b.onclick=async()=>{b.parentNode.innerHTML='Thanks, thinking again…';ANS.push(await sendAnswer(b.dataset.code,b.dataset.q));draw();});
   // ---- today's chapters
   const today=chaptersOf(trips.filter(t=>t[1]<=nowTs+2)).filter(c=>c.date===u.date);
   let chHtml=today.filter(c=>c.start<nowTs).map(c=>{const end=Math.min(nowTs,c.start+c.dur*60),isNow=end>=nowTs-60||(c===today[today.length-1]&&!M.out&&!c.out);
@@ -241,6 +248,7 @@ function draw(){
   for(const k of ['morning','afternoon','lunchVisit','evening','stroll']){const s=Ln.stages[k]; if(!s||s.now==null) continue;
     const d=s.weekAgo!=null?Math.round(s.now-s.weekAgo):null;
     row(`A typical ${STAGE_NAME[k]}`,d==null?'new this week':d===0?'same as a week ago':`${Math.abs(d)} min ${d>0?'longer':'shorter'} than a week ago`,`${dur(s.now)} ${d?`<span class="${d>0?'up':'down'}">${d>0?'↑':'↓'}</span>`:''}`);}
+  const C=M.check; if(C&&C.n) li.unshift(`<li><div>Checking myself against reality<small>Every time this page opens I replay the last 3 weeks (${C.n} moments) and compare what I'd have said with what Leo did, then re-tune my % so it stays honest.</small></div><span class="v">${C.thisWeek!=null?Math.round(100*C.thisWeek)+'% within 30 min this week':''}${C.lastWeek!=null?`<br><small style="display:inline">last week ${Math.round(100*C.lastWeek)}%</small>`:''}</span></li>`);
   const r=Object.entries(ref).filter(([,v])=>v.n>=5).map(([k,v])=>`${STAGE_NAME[k]}: ${v.use==='stages'?'my chapter memory':'the clock model'} (${Math.min(v.stages,v.hazard)} min avg)`);
   if(r.length) li.push(`<li><div>Which method I trust where<small>${r.join(' · ')}</small></div><span class="v">re-checked every load</span></li>`);
   document.getElementById('learn').innerHTML=li.join('');

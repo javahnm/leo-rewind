@@ -77,6 +77,9 @@ td small{display:block;color:var(--muted);font-size:.76rem}
 .ok{color:var(--home)} .meh{color:var(--out)} .bad{color:var(--warn)}
 .score{display:flex;gap:14px;flex-wrap:wrap;margin-top:12px;font:500 .8rem var(--f-mono);color:var(--ink-2)}
 .fresh{font:500 .76rem var(--f-mono);color:var(--muted);margin:0}
+.askb{margin-top:14px;border:1px solid var(--cyan);border-radius:16px;padding:12px 14px;display:flex;flex-direction:column;gap:4px;box-shadow:0 0 22px var(--glow)}
+.askb b{font-family:var(--f-display);font-size:1.1rem}.askb span{color:var(--ink-2);font-size:.9rem}
+.askb div{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}.askb button{font:600 .95rem var(--f-body);padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
 a{color:inherit}
 .empty{color:var(--muted)}
 @media (max-width:440px){.stats{grid-template-columns:repeat(3,1fr)}.stat b{font-size:1.2rem}table{font-size:.8rem}}
@@ -211,13 +214,30 @@ function stageOf(out, startTs, trips) {
 const STAGE_NAME = {morning:'morning trip', afternoon:'afternoon trip', stroll:'evening stroll', morningVisit:'morning visit', lunchVisit:'lunch visit', evening:'evening at home'};
 
 // every chapter in memory: trips (out) and the gaps between them (home; "stays in" if it reaches midnight)
+// What his day had looked like up to a moment: when he came in for lunch (if he had), how long he'd
+// been out so far, and how many trips. Days that went the same way so far tend to carry on the same way:
+// a later lunch means a later evening; an early evening homecoming means another trip out (backtested).
+function dayContext(trips, ts) {
+  const u = ukAt(ts), d0 = ts - u.h * 3600;
+  let lunch = null, outMin = 0, n = 0;
+  for (const t of trips) { if (t[1] <= d0 || t[0] >= ts) continue;
+    outMin += (Math.min(t[1], ts) - Math.max(t[0], d0)) / 60; if (t[0] >= d0) n++;
+    if (t[1] <= ts && lunch == null) { const h = ukAt(t[1]).h; if (h >= 11 && h < 16) lunch = h; } }
+  return {lunch, outMin, n};
+}
+const CTX_SCALE = {lunch: 1.25, outMin: 150, n: 1.5};
+function ctxDist(a, b) {
+  const dl = a.lunch == null && b.lunch == null ? 0 : a.lunch == null || b.lunch == null ? 1.6 : (a.lunch - b.lunch) / CTX_SCALE.lunch;
+  return dl * dl + ((a.outMin - b.outMin) / CTX_SCALE.outMin) ** 2 + ((a.n - b.n) / CTX_SCALE.n) ** 2;
+}
+
 function chaptersOf(trips) {
   const ch = [];
   trips.forEach((t, i) => {
-    ch.push({out: true, start: t[0], dur: (t[1] - t[0]) / 60, stage: stageOf(true, t[0], trips), date: ukAt(t[0]).date});
+    ch.push({out: true, start: t[0], dur: (t[1] - t[0]) / 60, stage: stageOf(true, t[0], trips), date: ukAt(t[0]).date, ctx: dayContext(trips, t[0])});
     if (i + 1 < trips.length) {
       const mid = midnightAfter(t[1]), end = Math.min(trips[i + 1][0], mid);
-      ch.push({out: false, start: t[1], dur: (end - t[1]) / 60, staysIn: trips[i + 1][0] >= mid, stage: stageOf(false, t[1], trips), date: ukAt(t[1]).date});
+      ch.push({out: false, start: t[1], dur: (end - t[1]) / 60, staysIn: trips[i + 1][0] >= mid, stage: stageOf(false, t[1], trips), date: ukAt(t[1]).date, ctx: dayContext(trips, t[1])});
     }
   });
   return ch;
@@ -252,7 +272,8 @@ function clockRemaining(chs, out, stage, elapsed, nowH, refDate, cap, beforeDate
   const pool = chs.filter(c => (!beforeDate || c.date < beforeDate) && c.out === out && c.dur > elapsed);
   if (!pool.length) return null;
   const w = pool.map(c => { const at = ukAt(c.start).h + elapsed / 60, d = Math.abs(((at - nowH) + 36) % 24 - 12);
-    return Math.pow(.5, Math.max(0, ref - dayIndex(c.date)) / HALF_LIFE) * (c.stage === stage ? 1 : sw) * (sig ? Math.exp(-.5 * (d / sig) ** 2) : 1); });
+    const k = (opt && opt.ctx && c.ctx && opt.ctxW) ? Math.exp(-.5 * opt.ctxW * ctxDist(c.ctx, opt.ctx)) : 1;
+    return Math.pow(.5, Math.max(0, ref - dayIndex(c.date)) / HALF_LIFE) * (c.stage === stage ? 1 : sw) * (sig ? Math.exp(-.5 * (d / sig) ** 2) : 1) * k; });
   const tot = w.reduce((a, b) => a + b, 0); if (tot < 1e-6) return null;
   const lim = out ? 18 * 60 : cap, rem = pool.map(c => Math.min(c.dur - elapsed, lim));
   const med = wQuantI(rem, w, .5), hi = wQuantI(rem, w, .9);  // .9: held ~85% of the time in the backtest (small samples run narrow)
@@ -349,22 +370,114 @@ function think(F, mem, nowTs, state, sunsetH) {
   const all = Object.fromEntries(METHODS3.map(m => [m, remainingBy(m, F, chs, state.out, stage, elapsed, u.h, u.date, cap, sunsetH, ukAt(sinceTs).h)]));
   const r = all[use] || all.clock || all.duration || all.hazard;
   // stays in tonight? from whichever method has been right most often about that
-  const sr = all[pk.stayUse || 'hazard'] || r, pStay = state.out ? 0 : (sr ? (sr.pStay ?? (sr.med >= cap - 1 ? 1 : 0)) : 0);
+  const sr = all[pk.stayUse || 'hazard'] || r, pStayRaw = state.out ? 0 : (sr ? (sr.pStay ?? (sr.med >= cap - 1 ? 1 : 0)) : 0);
   // how sure: the share of similar past chapters that ended within 30 min of the answer, shrunk for small samples
   // (backtested 18 Nov - 1 Dec on every 15-min moment: says 35% on average, right 35% of the time)
   const cp = r ? clockRemaining(chs, state.out, stage, elapsed, u.h, u.date, cap, null, {sigma: 2, center: r.med}) : null;
-  const sure = cp ? (cp.p30 * cp.eff + .32 * 6) / (cp.eff + 6) : null;
+  const cal = selfCheck(F, mem, u.date, sunsetH);
+  const sure = cp ? cal.sure(shrinkP(cp)) : null;
   const hab = habitsOf(mem.trips.filter(t => t[1] <= nowTs), u.date);
   const meals = mem.tags.filter(t => /^F/.test(t[1]) && t[0] <= nowTs && t[0] > nowTs - 14 * 3600 && ukAt(t[0]).date === u.date);
-  const today = trips.filter(t => ukAt(t[1]).date === u.date);
+  const todayTags = mem.tags.filter(t => t[0] <= nowTs && ukAt(t[0]).date === u.date);
+  const today = trips.filter(t => ukAt(t[1]).date === u.date), pStay = state.out ? 0 : selfCheck(F, mem, u.date, sunsetH).stay(pStayRaw);
   // he's had his evening at home today if he came in after 4:30pm and stayed 20+ min (or you tagged dinner)
   const eveHome = trips.some((t, i) => ukAt(t[1]).date === u.date && ukAt(t[1]).h >= 16.5 && ((trips[i + 1] ? trips[i + 1][0] : (state.out ? sinceTs : nowTs)) - t[1]) >= 1200);
   const dinnerHomeToday = (!state.out && ukAt(sinceTs).h >= 16.5) || eveHome || meals.some(m => m[1] === 'Fd');
   return {u, h: u.h, out: state.out, since: sinceTs, sinceH: ukAt(sinceTs).h, elapsed, stage, method: use, ref,
-    med: r ? r.med : null, hi: r ? r.hi : null, staysIn: !state.out && pStay >= .5, pStay, sure, cap,
+    med: r ? r.med : null, hi: r ? r.hi : null, staysIn: !state.out && pStay >= .5, pStay, sure, cap, check: selfCheck(F, mem, u.date, sunsetH), todayTags,
     at: r ? u.h + r.med / 60 : null, atHi: r ? u.h + r.hi / 60 : null,
     hab, eatGo: eatAndGo(mem), lastMeal: meals.length ? meals[meals.length - 1] : null, lunchDone: lunchDoneBy(trips, nowTs) || (!state.out && stage === 'lunchVisit'),
     tripsToday: today.length, dinnerHomeToday, chapters: chs};
+}
+
+// ---------------------------------------------------------------- the feedback loop
+// Every time a page loads, the mind replays the last 21 days (every 30 min, using only what it knew at
+// each moment) and compares what it would have said with what Leo actually did. From that it learns:
+//   * how to turn its raw "share of similar past days" into an honest %: when it says 10%, it should be
+//     right about 1 time in 10 (isotonic calibration, pooled with a little prior so a few days can't swing it)
+//   * its recent hit rate, this week vs last week, shown on the brain page
+function isoMap(pairs, prior) {
+  // pairs [raw, 0/1] -> monotone function raw -> rate (pool-adjacent-violators), lightly smoothed
+  if (pairs.length < 80) return null;  // too little history to calibrate: caller falls back
+  const P = pairs.slice().sort((a, b) => a[0] - b[0]), B = [];
+  const K = 12;  // pseudo-observations at the overall rate in each block (keeps a few days from swinging it)
+  for (const [x, y] of P) { B.push({x0: x, x1: x, s: y, n: 1}); while (B.length > 1) { const b = B[B.length - 1], a = B[B.length - 2];
+      if ((a.s + K * prior) / (a.n + K) <= (b.s + K * prior) / (b.n + K)) break; B.splice(B.length - 2, 2, {x0: a.x0, x1: b.x1, s: a.s + b.s, n: a.n + b.n}); } }
+  const pts = B.map(b => [(b.x0 + b.x1) / 2, (b.s + K * prior) / (b.n + K)]);
+  return x => { if (x <= pts[0][0]) return pts[0][1]; for (let i = 1; i < pts.length; i++) if (x <= pts[i][0]) { const [a, fa] = pts[i - 1], [b, fb] = pts[i]; return fa + (fb - fa) * (x - a) / Math.max(1e-9, b - a); } return pts[pts.length - 1][1]; };
+}
+// first step: shrink the raw share for small samples (few similar past days = less sure)
+const shrinkP = cp => (cp.p30 * cp.eff + .32 * 6) / (cp.eff + 6);
+function selfCheck(F, mem, todayDate, sunsetH) {
+  const key = mem.trips.length + '|' + todayDate;
+  if (MIND.check && MIND.checkKey === key) return MIND.check;
+  const T = mem.trips, out = [], st = [];
+  const days = []; for (let i = 21; i >= 1; i--) days.push(new Date(Date.parse(todayDate + 'T12:00:00Z') - i * 864e5).toISOString().slice(0, 10));
+  for (const date of days) {
+    const noon = Date.parse(date + 'T12:00:00Z') / 1000, d0 = noon - ukAt(noon).h * 3600;
+    const before = T.filter(x => x[1] <= d0), chs = chaptersOf(before);
+    if (before.length < 8) continue;
+    for (let t = d0 + 6 * 3600; t <= d0 + 23 * 3600; t += 1800) {
+      const cur = T.find(x => x[0] <= t && x[1] > t), prev = T.filter(x => x[1] <= t).pop(), nxt = T.find(x => x[0] > t);
+      if (!prev && !cur) continue; if (!cur && !nxt && T[T.length - 1][1] < t) break;
+      const isOut = !!cur, since = isOut ? cur[0] : prev[1], el = (t - since) / 60, h = ukAt(t).h, cap = (midnightAfter(t) - t) / 60;
+      const memT = T.filter(x => x[1] <= t), stage = stageOf(isOut, since, memT);
+      const truth = isOut ? (cur[1] - t) / 60 : Math.min(cap, nxt ? (nxt[0] - t) / 60 : cap);
+      const r = isOut ? clockRemaining(chs, true, stage, el, h, date, cap, null, {sigma: 2}) : hazardRemaining(F, false, ukAt(since).h, el, date, sunsetH, cap);
+      if (!r || r.med == null) continue;
+      const cp = clockRemaining(chs, isOut, stage, el, h, date, cap, null, {sigma: 2, center: r.med});
+      if (cp) out.push([shrinkP(cp), Math.abs(Math.min(r.med, 360) - Math.min(truth, 360)) <= 30 ? 1 : 0, date]);
+      if (!isOut && h >= 16 && r.pStay != null) st.push([r.pStay, truth >= cap - 1 ? 1 : 0, date]);
+    }
+  }
+  const mean = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+  const base = mean(out.map(x => x[1])) ?? .3, sbase = mean(st.map(x => x[1])) ?? .5;
+  const fS = isoMap(out.map(x => [x[0], x[1]]), base) || (x => x), fT = isoMap(st.map(x => [x[0], x[1]]), sbase) || (x => x);
+  const wk = (a, b) => mean(out.filter(x => dayIndex(todayDate) - dayIndex(x[2]) > a && dayIndex(todayDate) - dayIndex(x[2]) <= b).map(x => x[1]));
+  MIND.checkKey = key;
+  return MIND.check = {sure: x => Math.max(.02, Math.min(.98, fS(x))), stay: x => Math.max(.02, Math.min(.98, fT(x))),
+    n: out.length, thisWeek: wk(0, 7), lastWeek: wk(7, 14), stayRight: mean(st.map(x => (x[0] >= .5 ? 1 : 0) === x[1] ? 1 : 0))};
+}
+
+// ---------------------------------------------------------------- asking you
+// When it isn't sure, the mind asks the one question that would change its answer most.
+// Your answer goes out on the live channel as a tag (the same codes as the board's buttons).
+function askWhat(M, liveQuietMin, answered) {
+  const todayTags = (M.todayTags || []).map(t => t[1]), was = c => todayTags.includes(c) || (answered || []).includes(c);
+  const unsure = M.out ? M.sure != null && M.sure < .3 : (M.pStay > .3 && M.pStay < .7) || (M.sure != null && M.sure < .3);
+  if (!M.out && liveQuietMin >= 10 && !was('U') && !was('O'))
+    return {id: 'where', q: 'Is he still in?', why: `The tracker hasn't heard him for ${Math.round(liveQuietMin)} minutes.`, a: [['Yes, he\'s in', 'U'], ['No, he\'s gone out', 'O']]};
+  if (!unsure) return null;
+  if (!M.out && M.stage === 'lunchVisit' && M.h < 16.5 && !was('Fl') && !was('N'))
+    return {id: 'lunch', q: 'Has he eaten?', why: 'If he has, he usually heads straight back out.', a: [['Yes', 'Fl'], ['Not yet', 'N']]};
+  if (!M.out && M.h >= 16.5 && !was('Fd') && !was('N'))
+    return {id: 'dinner', q: 'Has he had his dinner?', why: 'After dinner he usually settles in for the night.', a: [['Yes', 'Fd'], ['Not yet', 'N']]};
+  return null;
+}
+
+// Answers you gave on the page (live channel v3, plus this device's own copy): add them to the memory as
+// tags, and let "he's in" / "he's gone out" override the tracker until the tracker next changes its mind.
+const ANSWER_URL = 'https://ntfy.sh/leo-live-8texlivbayux3f4mkn9d';
+const ANSWER_CODES = ['Fl', 'Fd', 'Fb', 'Fs', 'N', 'U', 'O', 'I', 'X'];
+function parseAnswer(m) { return m && m.v === 3 && m.k === 'ans' && ANSWER_CODES.includes(m.code) && typeof m.ts === 'number' ? {ts: m.ts / 1000, code: m.code} : null; }
+function loadMine() { try { return JSON.parse(localStorage.getItem('leo-answers') || '[]').filter(a => ANSWER_CODES.includes(a.code)); } catch (_) { return []; } }
+function saveMine(a) { try { const all = loadMine().concat([a]).filter(x => Date.now() / 1000 - x.ts < 60 * 86400); localStorage.setItem('leo-answers', JSON.stringify(all)); } catch (_) {} }
+function isOwner() { try { if (/[?&]owner=1/.test(location.search)) localStorage.setItem('leo-owner', '1'); return localStorage.getItem('leo-owner') === '1'; } catch (_) { return false; } }
+function withAnswers(mem, L, answers) {
+  const seen = new Set(mem.tags.map(t => Math.round(t[0] / 60) + t[1]));
+  const tags = mem.tags.concat(answers.filter(a => !seen.has(Math.round(a.ts / 60) + a.code)).map(a => [a.ts, a.code])).sort((a, b) => a[0] - b[0]);
+  let st = L ? {out: L.away, since: L.since > 0 ? L.since / 1000 : null} : null;
+  const lastChange = L && L.since > 0 ? L.since / 1000 : 0;
+  for (const a of answers.slice().sort((x, y) => x.ts - y.ts)) { if (!st || a.ts < lastChange) continue;
+    if ((a.code === 'O' || a.code === 'X') && !st.out) st = {out: true, since: a.ts, byYou: true};
+    if ((a.code === 'U' || a.code === 'I') && st.out) st = {out: false, since: a.code === 'I' ? a.ts : (st.since || a.ts), byYou: true}; }
+  return {mem: {trips: mem.trips, tags}, state: st};
+}
+async function sendAnswer(code, qid) {
+  const a = {v: 3, k: 'ans', code, q: qid, ts: Date.now()};
+  saveMine({ts: a.ts / 1000, code});
+  try { await fetch(ANSWER_URL, {method: 'POST', body: JSON.stringify(a)}); } catch (_) {}
+  return {ts: a.ts / 1000, code};
 }
 
 // what Leo's mind learned: chapter medians now vs a week ago (for the brain page)
@@ -426,7 +539,7 @@ function cardFrom(M){
 // ==/MIND==
 
 const LIVE_URL='https://ntfy.sh/leo-live-8texlivbayux3f4mkn9d/json?poll=1&since=12h';
-let F=null, L=null, LH=[], BM=null, SUN={};
+let F=null, L=null, LH=[], BM=null, SUN={}, ANS=[];
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // ---------- the neural net (decorative, seeded so it's the same each visit)
@@ -450,12 +563,14 @@ const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 // ---------- data
 async function loadAll(){
   try{F=await (await fetch(`../forecast.json?t=${Date.now()}`,{cache:'no-store'})).json()}catch(_){}
-  try{const txt=await (await fetch(LIVE_URL,{cache:'no-store'})).text(); const hist=[];
+  try{const txt=await (await fetch(LIVE_URL,{cache:'no-store'})).text(); const hist=[], ans=[];
     for(const line of txt.split('\n')){let e,m;try{e=JSON.parse(line);m=JSON.parse(e.message)}catch(_){continue}
       if(e.event!=='message'||!m||typeof m.ts!=='number'||m.ts>Date.now()+120000) continue;
+      {const an=parseAnswer(m);if(an){ans.push(an);continue}}
       if(m.v===2&&m.k==='mem'){const b=parseBoardMem(m);if(b&&(!BM||b.ts>BM.ts))BM=b;continue}
       if(m.v===1&&typeof m.away==='boolean') hist.push(m)}
     hist.sort((a,b)=>a.ts-b.ts); 
+    ANS=ans.concat(loadMine().filter(x=>!ans.some(y=>Math.abs(y.ts-x.ts)<5&&y.code===x.code)));
     LH=cleanLive(hist); L=LH.length?{...LH[LH.length-1],ts:hist[hist.length-1].ts}:null;}catch(_){}
   try{const r=await (await fetch('https://api.open-meteo.com/v1/forecast?latitude=52.04&longitude=-0.76&daily=sunset&timezone=Europe%2FLondon&past_days=8&forecast_days=1')).json();
     r.daily.time.forEach((d,i)=>SUN[d]=toH(r.daily.sunset[i].slice(11)))}catch(_){}
@@ -495,11 +610,11 @@ function draw(){
   const nowTs=Date.now()/1000, u=ukAt(nowTs);
   const fresh=document.getElementById('fresh'), nowp=document.getElementById('nowp');
   if(!F){nowp.innerHTML='<p class="k">Right now</p><p class="big">Waking up…</p>';return}
-  const mem=mergeMemory(F,BM,tripsFromLive(LH));
+  const W0=withAnswers(mergeMemory(F,BM,tripsFromLive(LH)),L,ANS), mem=W0.mem;
   const live=L&&Date.now()-L.ts<45*60000;
   // today's timeline: completed trips + the current one from the live status
   const trips=mem.trips.slice(); if(live&&L.away&&L.since>0&&!trips.some(x=>x[0]===L.since/1000)) trips.push([L.since/1000,nowTs+1]);
-  const st=live?{out:L.away,since:L.since>0?L.since/1000:null}:stateAt(trips,nowTs);
+  const st=live?(W0.state||{out:L.away,since:L.since>0?L.since/1000:null}):stateAt(trips,nowTs);
   const M=think(F,mem,nowTs,st,sunsetOn(u.date));
 
   // ---- right now
@@ -517,8 +632,10 @@ function draw(){
     <circle cx="${X(M.h)}" cy="18" r="6" fill="var(--bg)" stroke="var(--ink)" stroke-width="2"/><circle cx="${X(M.at)}" cy="18" r="7" fill="var(--cyan)"/>
     <text x="${X(M.h)}" y="42" text-anchor="middle">now</text><text x="${X(M.at)}" y="42" text-anchor="middle">likely ${fmt(M.at)}</text>
     <text x="${Math.min(570,X(M.atHi))}" y="42" text-anchor="middle">surely by ${fmt(M.atHi)}</text></svg></div>`;}
-  nowp.innerHTML=`<p class="k">Right now · <span class="chip ${M.out?'out':'home'}"><i></i>${M.out?'Out':'Home'} since ${fmt(M.sinceH)}</span></p><p class="big">${big}</p>${range}<p class="say">${V.p.replace(/<\/?b>/g,'')}</p>${(()=>{const c=cardFrom(M);return `<p class="say" style="margin-top:10px"><span class="chip">Forecast card · ${c.label}</span> ${c.what.replace(/<\/?em>/g,'')}${c.conf!=null?` · ${c.conf}% ${c.confText}`:''}</p>`})()}`;
+  nowp.innerHTML=`<p class="k">Right now · <span class="chip ${M.out?'out':'home'}"><i></i>${M.out?'Out':'Home'} since ${fmt(M.sinceH)}</span></p><p class="big">${big}</p>${range}<p class="say">${V.p.replace(/<\/?b>/g,'')}</p>${(()=>{const c=cardFrom(M);const ask=isOwner()&&live?askWhat(M,(L.heard_ago_s>=0?L.heard_ago_s/60:0)+(Date.now()-L.ts)/60000,ANS.filter(a=>Date.now()/1000-a.ts<6*3600).map(a=>a.code)):null;
+    return (ask?`<div class="askb"><b>${ask.q}</b><span>${ask.why} Your answer helps me be surer.</span><div>${ask.a.map(([t,c])=>`<button data-code="${c}" data-q="${ask.id}">${t}</button>`).join('')}</div></div>`:'')+`<p class="say" style="margin-top:10px"><span class="chip">Forecast card · ${c.label}</span> ${c.what.replace(/<\/?em>/g,'')}${c.conf!=null?` · ${c.conf}% ${c.confText}`:''}</p>`})()}`;
 
+  nowp.querySelectorAll('.askb button').forEach(b=>b.onclick=async()=>{b.parentNode.innerHTML='Thanks, thinking again…';ANS.push(await sendAnswer(b.dataset.code,b.dataset.q));draw();});
   // ---- today's chapters
   const today=chaptersOf(trips.filter(t=>t[1]<=nowTs+2)).filter(c=>c.date===u.date);
   let chHtml=today.filter(c=>c.start<nowTs).map(c=>{const end=Math.min(nowTs,c.start+c.dur*60),isNow=end>=nowTs-60||(c===today[today.length-1]&&!M.out&&!c.out);
@@ -556,6 +673,7 @@ function draw(){
   for(const k of ['morning','afternoon','lunchVisit','evening','stroll']){const s=Ln.stages[k]; if(!s||s.now==null) continue;
     const d=s.weekAgo!=null?Math.round(s.now-s.weekAgo):null;
     row(`A typical ${STAGE_NAME[k]}`,d==null?'new this week':d===0?'same as a week ago':`${Math.abs(d)} min ${d>0?'longer':'shorter'} than a week ago`,`${dur(s.now)} ${d?`<span class="${d>0?'up':'down'}">${d>0?'↑':'↓'}</span>`:''}`);}
+  const C=M.check; if(C&&C.n) li.unshift(`<li><div>Checking myself against reality<small>Every time this page opens I replay the last 3 weeks (${C.n} moments) and compare what I'd have said with what Leo did, then re-tune my % so it stays honest.</small></div><span class="v">${C.thisWeek!=null?Math.round(100*C.thisWeek)+'% within 30 min this week':''}${C.lastWeek!=null?`<br><small style="display:inline">last week ${Math.round(100*C.lastWeek)}%</small>`:''}</span></li>`);
   const r=Object.entries(ref).filter(([,v])=>v.n>=5).map(([k,v])=>`${STAGE_NAME[k]}: ${v.use==='stages'?'my chapter memory':'the clock model'} (${Math.min(v.stages,v.hazard)} min avg)`);
   if(r.length) li.push(`<li><div>Which method I trust where<small>${r.join(' · ')}</small></div><span class="v">re-checked every load</span></li>`);
   document.getElementById('learn').innerHTML=li.join('');
