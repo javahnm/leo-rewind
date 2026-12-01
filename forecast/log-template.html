@@ -150,23 +150,23 @@ const sunsetOn=d=>SUN[d]||16;
 
 // ---------- the brain's voice
 function voice(M,prev){
-  const st=STAGE_NAME[M.stage], g=M.at!=null?fmt(q15(M.at)):null, hi=M.atHi!=null?fmt(q15(M.atHi)):null;
-  const moved=prev&&prev.out===M.out&&prev.at!=null&&M.at!=null?Math.round((q15(M.at)-q15(prev.at))*60):0;
+  const st=STAGE_NAME[M.stage], g=M.at!=null?fmt(M.at):null, hi=M.atHi!=null?fmt(M.atHi):null;
+  const moved=prev&&prev.out===M.out&&prev.at!=null&&M.at!=null?Math.round((M.at-prev.at)*60):0;
   const tags=[]; if(moved) tags.push(`<span class="tag ${moved>0?'later':'earlier'}">${Math.abs(moved)} min ${moved>0?'later':'earlier'}</span>`);
   tags.push(`<span class="tag">${st}</span>`);
   let ev,p;
   if(M.out){
     ev=(prev&&!prev.out)||M.elapsed<10?`He went out`:`Out for ${dur(M.elapsed)}`;
     p=`${M.stage==='morning'&&!M.lunchDone&&M.at<16.5&&M.hab.lunchDays>=4?'This is his morning trip, and he usually comes in for lunch. ':M.stage==='stroll'?'An evening stroll. ':''}`+
-      `I think he'll be home around <b>${g}</b>, almost certainly by ${hi}.`;
+      `I think he'll be home around <b>${g}</b> (${Math.round(100*M.sure)}% sure, give or take 30 min), almost certainly by ${hi}.`;
     if(moved>0) p+=` I've pushed it later: ${M.h>sunsetOn(M.u.date)+.25?'it\'s dark and he\'s still out, and nights like this tend to run long':'trips that last this long usually keep going a while'}.`;
     if(moved<0) p+=` That's earlier than I thought, because ${M.stage==='afternoon'?'after lunch his trips end in the evening':'of how trips like this usually go'}.`;
   } else {
     const goes=M.staysIn?null:M.at;
     ev=(prev&&prev.out)||M.elapsed<10?`He came home`:`Home for ${dur(M.elapsed)}`;
-    if(M.stage==='lunchVisit') p=goes?`A lunch visit. He usually eats and goes${M.eatGo?` (within ${Math.round(M.eatGo.med)} min)`:''}, so I expect him back out around <b>${fmt(q15(goes))}</b>.`:`He's settled in. I don't think he'll go out again today.`;
-    else if(M.stage==='morningVisit') p=goes?`A quick morning visit. Back out around <b>${fmt(q15(goes))}</b>, I reckon.`:`He's staying in this morning.`;
-    else p=goes&&goes<22.5?`Home for the evening. There's a fair chance of a stroll around <b>${fmt(q15(goes))}</b>.`:`Home for the evening, and I think he's in for the night.`;
+    if(M.stage==='lunchVisit') p=goes?`A lunch visit. He usually eats and goes${M.eatGo?` (within ${Math.round(M.eatGo.med)} min)`:''}, so I expect him back out around <b>${fmt(goes)}</b>.`:`He's settled in. I don't think he'll go out again today.`;
+    else if(M.stage==='morningVisit') p=goes?`A quick morning visit. Back out around <b>${fmt(goes)}</b>, I reckon.`:`He's staying in this morning.`;
+    else p=goes&&goes<22.5?`Home for the evening. There's a fair chance of a stroll around <b>${fmt(goes)}</b>.`:`Home for the evening, and I think he's in for the night.`;
   }
   return {ev,p,tags:tags.join(''),cls:M.out?'out':'home'};
 }
@@ -189,8 +189,8 @@ function draw(){
 
   // ---- right now
   const goes=M.staysIn?null:M.at;
-  const big=M.out?`I think Leo will be home around <em>${fmt(q15(M.at))}</em>.`
-    :goes&&goes<23?`Leo's home. I think he'll head out again around <em>${fmt(q15(goes))}</em>.`:`Leo's home, and I think he's <em>in for the night</em>.`;
+  const big=M.out?`I think Leo will be home around <em>${fmt(M.at)}</em>. <span style="font-size:.55em;color:var(--ink-2)">${Math.round(100*M.sure)}% sure</span>`
+    :goes&&goes<23?`Leo's home. I think he'll head out again around <em>${fmt(goes)}</em>. <span style="font-size:.55em;color:var(--ink-2)">${Math.round(100*M.sure)}% sure</span>`:`Leo's home, and I think he's <em>in for the night</em>. <span style="font-size:.55em;color:var(--ink-2)">${Math.round(100*M.pStay)}% sure</span>`;
   const V=voice(M,null);
   const lo=Math.min(M.h,M.at??M.h), x1=Math.max((M.atHi??M.h+2)+.5,M.h+2);
   const X=h=>12+(h-Math.floor(lo))/(Math.ceil(x1)-Math.floor(lo))*576;
@@ -200,16 +200,16 @@ function draw(){
     <line x1="${X(M.at)}" x2="${X(M.atHi)}" y1="18" y2="18" stroke="var(--violet)" stroke-opacity=".45" stroke-width="6" stroke-linecap="round"/>
     <line x1="${X(M.h)}" x2="${X(M.at)}" y1="18" y2="18" stroke="var(--cyan)" stroke-width="6" stroke-linecap="round"/>
     <circle cx="${X(M.h)}" cy="18" r="6" fill="var(--bg)" stroke="var(--ink)" stroke-width="2"/><circle cx="${X(M.at)}" cy="18" r="7" fill="var(--cyan)"/>
-    <text x="${X(M.h)}" y="42" text-anchor="middle">now</text><text x="${X(M.at)}" y="42" text-anchor="middle">likely ${fmt(q15(M.at))}</text>
-    <text x="${Math.min(570,X(M.atHi))}" y="42" text-anchor="middle">surely by ${fmt(q15(M.atHi))}</text></svg></div>`;}
-  nowp.innerHTML=`<p class="k">Right now · <span class="chip ${M.out?'out':'home'}"><i></i>${M.out?'Out':'Home'} since ${fmt(M.sinceH)}</span></p><p class="big">${big}</p>${range}<p class="say">${V.p.replace(/<\/?b>/g,'')}</p>${(()=>{const c=cardFrom(M);return `<p class="say" style="margin-top:10px"><span class="chip">Forecast card · ${c.label}</span> ${c.what.replace(/<\/?em>/g,'')}</p>`})()}`;
+    <text x="${X(M.h)}" y="42" text-anchor="middle">now</text><text x="${X(M.at)}" y="42" text-anchor="middle">likely ${fmt(M.at)}</text>
+    <text x="${Math.min(570,X(M.atHi))}" y="42" text-anchor="middle">surely by ${fmt(M.atHi)}</text></svg></div>`;}
+  nowp.innerHTML=`<p class="k">Right now · <span class="chip ${M.out?'out':'home'}"><i></i>${M.out?'Out':'Home'} since ${fmt(M.sinceH)}</span></p><p class="big">${big}</p>${range}<p class="say">${V.p.replace(/<\/?b>/g,'')}</p>${(()=>{const c=cardFrom(M);return `<p class="say" style="margin-top:10px"><span class="chip">Forecast card · ${c.label}</span> ${c.what.replace(/<\/?em>/g,'')}${c.conf!=null?` · ${c.conf}% ${c.confText}`:''}</p>`})()}`;
 
   // ---- today's chapters
   const today=chaptersOf(trips.filter(t=>t[1]<=nowTs+2)).filter(c=>c.date===u.date);
   let chHtml=today.filter(c=>c.start<nowTs).map(c=>{const end=Math.min(nowTs,c.start+c.dur*60),isNow=end>=nowTs-60||(c===today[today.length-1]&&!M.out&&!c.out);
     return `<div class="ch ${c.out?'out':'home'}${isNow?' now':''}"><b>${STAGE_NAME[c.stage]}</b><span>${fmt(ukAt(c.start).h)}${isNow?' · now':' – '+fmt(ukAt(end).h)}</span></div>`}).join('');
   if(!today.length||today[today.length-1].start+today[today.length-1].dur*60<nowTs-60) chHtml+=`<div class="ch ${M.out?'out':'home'} now"><b>${STAGE_NAME[M.stage]}</b><span>${fmt(M.sinceH)} · now</span></div>`;
-  if(M.at!=null&&(M.out||goes&&goes<23)){const nx=M.out?stageOf(false,nowTs+(M.med*60),trips):stageOf(true,nowTs+M.med*60,trips);chHtml+=`<div class="ch next"><b>${STAGE_NAME[nx]}</b><span>~${fmt(q15(M.at))}</span></div>`}
+  if(M.at!=null&&(M.out||goes&&goes<23)){const nx=M.out?stageOf(false,nowTs+(M.med*60),trips):stageOf(true,nowTs+M.med*60,trips);chHtml+=`<div class="ch next"><b>${STAGE_NAME[nx]}</b><span>~${fmt(M.at)}</span></div>`}
   document.getElementById('chapters').innerHTML=chHtml;
 
   // ---- train of thought: every change today, every hour, and now (each using only what was known then)
@@ -220,11 +220,11 @@ function draw(){
   for(const t of ms){ const s=stateAt(trips.map(x=>[x[0],Math.min(x[1],x[1]>nowTs?1e12:x[1])]),t); if(s.since==null) continue;
     const memT={trips:mem.trips.filter(x=>x[1]<=t),tags:mem.tags.filter(x=>x[0]<=t)};
     const m=think(F,memT,t,s,sunsetOn(u.date)); if(m.at==null) continue;
-    const changed=!prev||prev.out!==m.out, moved=prev&&prev.at!=null&&Math.abs(q15(m.at)-q15(prev.at))>=.5;
+    const changed=!prev||prev.out!==m.out, moved=prev&&prev.at!=null&&Math.abs(m.at-prev.at)>=.5;
     if(changed||moved){ const v=voice(m,prev);
       // when he got home: how did my earlier call do?
-      if(prev&&prev.out&&!m.out&&prev.at!=null){const off=Math.round((m.sinceH-q15(prev.at))*60);
-        out.push({t,cls:'result',ev:'How did I do?',p:`I'd said about ${fmt(q15(prev.at))}. He was home at ${fmt(m.sinceH)}: ${Math.abs(off)<=20?'spot on':Math.abs(off)+' min '+(off<0?'early':'late')}.`,tags:''});}
+      if(prev&&prev.out&&!m.out&&prev.at!=null){const off=Math.round((m.sinceH-prev.at)*60);
+        out.push({t,cls:'result',ev:'How did I do?',p:`I'd said about ${fmt(prev.at)}. He was home at ${fmt(m.sinceH)}: ${Math.abs(off)<=20?'spot on':Math.abs(off)+' min '+(off<0?'early':'late')}.`,tags:''});}
       out.push({t,...v}); }
     prev=m; }
   document.getElementById('stream').innerHTML=out.reverse().map(x=>`<li class="th ${x.cls}"><time>${fmt(ukAt(x.t).h)}</time><div class="b"><div class="ev">${x.ev}</div><p>${x.p}</p>${x.tags?`<div class="tags">${x.tags}</div>`:''}</div></li>`).join('')||'<li class="empty">Nothing to think about yet today.</li>';
@@ -234,10 +234,10 @@ function draw(){
   document.getElementById('stats').innerHTML=`<div class="stat"><b>${Ln.trips}</b><span>trips learned from</span></div><div class="stat"><b>${Ln.days}</b><span>days of memory</span></div><div class="stat"><b>${mem.tags.filter(t=>/^F/.test(t[1])).length}</b><span>meals tagged</span></div>`;
   const li=[];
   const row=(title,sub,v)=>li.push(`<li><div>${title}<small>${sub}</small></div><span class="v">${v}</span></li>`);
-  if(H.lunch!=null) row('Comes home for lunch',`${H.lunchDays} of the last ${H.of} days`,`~${fmt(q15(H.lunch))}`);
+  if(H.lunch!=null) row('Comes home for lunch',`${H.lunchDays} of the last ${H.of} days`,`~${fmt(H.lunch)}`);
   if(M.eatGo) row('Eat &amp; run',`after ${M.eatGo.n} tagged daytime meals`,`out in ~${Math.round(M.eatGo.med)} min`);
-  if(H.dinner!=null) row('Home for the evening',`${H.dinnerDays} of the last ${H.of} days`,`~${fmt(q15(H.dinner))}`);
-  if(H.exit!=null) row('Heads out in the morning','last 7 days',`~${fmt(q15(H.exit))}`);
+  if(H.dinner!=null) row('Home for the evening',`${H.dinnerDays} of the last ${H.of} days`,`~${fmt(H.dinner)}`);
+  if(H.exit!=null) row('Heads out in the morning','last 7 days',`~${fmt(H.exit)}`);
   for(const k of ['morning','afternoon','lunchVisit','evening','stroll']){const s=Ln.stages[k]; if(!s||s.now==null) continue;
     const d=s.weekAgo!=null?Math.round(s.now-s.weekAgo):null;
     row(`A typical ${STAGE_NAME[k]}`,d==null?'new this week':d===0?'same as a week ago':`${Math.abs(d)} min ${d>0?'longer':'shorter'} than a week ago`,`${dur(s.now)} ${d?`<span class="${d>0?'up':'down'}">${d>0?'↑':'↓'}</span>`:''}`);}
@@ -259,7 +259,7 @@ function draw(){
     const ev=(()=>{const t=d0+20*3600,s=stateAt(mem.trips,t); if(s.out||s.since==null) return null;
       const memT={trips:mem.trips.filter(x=>x[1]<=t),tags:mem.tags.filter(x=>x[0]<=t)}, m=think(F,memT,t,s,sunsetOn(d));
       const said=m.staysIn||m.at>=23?'stays in':'goes out', went=mem.trips.some(x=>x[0]>t&&x[0]<d0+24*3600); return {said,ok:(said==='goes out')===went,went};})();
-    const c=x=>x?`${fmt(q15(x.said))} → ${fmt(x.act)}<small>${mark(x.e)}</small>`:'<span class="empty">home</span>';
+    const c=x=>x?`${fmt(x.said)} → ${fmt(x.act)}<small>${mark(x.e)}</small>`:'<span class="empty">home</span>';
     rows.push(`<tr><td>${new Date(d+'T12:00:00Z').toLocaleDateString('en-GB',{weekday:'short',day:'numeric'})}</td><td>${c(cells[0])}</td><td>${c(cells[1])}</td><td>${c(cells[2])}</td><td>${ev?`${ev.said}<small class="${ev.ok?'ok':'bad'}">${ev.ok?'✓ right':'✗ he '+(ev.went?'went out':'stayed in')}</small>`:'<span class="empty">out</span>'}</td></tr>`);
   }
   document.getElementById('report').innerHTML=`<table><thead><tr><th>Day</th><th>Out at 11am:<br>home when?</th><th>Out at 3pm:<br>home when?</th><th>Out at 6pm:<br>home when?</th><th>Home at 8pm:<br>tonight?</th></tr></thead><tbody>${rows.join('')}</tbody></table>

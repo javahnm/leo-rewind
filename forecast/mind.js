@@ -107,34 +107,77 @@ function stagesRemaining(chs, out, stage, elapsed, refDate, cap, beforeDate) {
   return {med: wQuant(rem, w, .5), hi: wQuant(rem, w, .85), n: pool.length, stage};
 }
 
+// Weighted quantile with interpolation, so answers come out to the minute, not in steps.
+function wQuantI(vals, w, q) { const o = vals.map((v, i) => [v, w[i]]).sort((a, b) => a[0] - b[0]); const tot = o.reduce((s, x) => s + x[1], 0);
+  if (!o.length || !tot) return null; let c = 0, pv = o[0][0], pc = 0;
+  for (const [v, ww] of o) { const nc = c + ww; if (nc / tot >= q) { const f = ww ? (q * tot - c) / ww : 0; return pc === 0 && c === 0 ? v : pv + (v - pv) * Math.max(0, Math.min(1, f)); } pv = v; pc = c = nc; }
+  return o[o.length - 1][0]; }
+
+// "how much longer?" v2: chapters that were still going at this point AND at this time of day.
+// Leo tends to come home at similar clock times (around 3:45pm, 7pm, 8pm), not after similar durations, so each
+// past chapter counts more the closer its clock time at the same elapsed point was to now (Gaussian, CLOCK_SIGMA h).
+// Also returns how sure it is: the share of similar past chapters that ended within 30 min of the answer.
+const CLOCK_SIGMA = 1.5, STAGE_W = .35;
+function clockRemaining(chs, out, stage, elapsed, nowH, refDate, cap, beforeDate, opt) {
+  const sig = (opt && opt.sigma) ?? CLOCK_SIGMA, sw = (opt && opt.stageW) ?? STAGE_W, ref = dayIndex(refDate);
+  const pool = chs.filter(c => (!beforeDate || c.date < beforeDate) && c.out === out && c.dur > elapsed);
+  if (!pool.length) return null;
+  const w = pool.map(c => { const at = ukAt(c.start).h + elapsed / 60, d = Math.abs(((at - nowH) + 36) % 24 - 12);
+    return Math.pow(.5, Math.max(0, ref - dayIndex(c.date)) / HALF_LIFE) * (c.stage === stage ? 1 : sw) * (sig ? Math.exp(-.5 * (d / sig) ** 2) : 1); });
+  const tot = w.reduce((a, b) => a + b, 0); if (tot < 1e-6) return null;
+  const lim = out ? 18 * 60 : cap, rem = pool.map(c => Math.min(c.dur - elapsed, lim));
+  const med = wQuantI(rem, w, .5), hi = wQuantI(rem, w, .9);  // .9: held ~85% of the time in the backtest (small samples run narrow)
+  const ctr = (opt && opt.center != null) ? opt.center : med;
+  const p30 = rem.reduce((s, r, i) => s + (Math.abs(r - ctr) <= 30 ? w[i] : 0), 0) / tot;
+  const pStay = out ? 0 : rem.reduce((s, r, i) => s + (r >= cap - 1 ? w[i] : 0), 0) / tot;
+  return {med, hi, p30, pStay, n: pool.length, eff: tot * tot / w.reduce((a, b) => a + b * b, 0), stage};
+}
+
 // "how much longer?" by the older hazard model (time-of-day logistic hazards in forecast.json), worked out exactly
 function hazardRemaining(F, out, startH, elapsed, date, sunsetH, cap) {
   const Mo = F && F.model; if (!Mo) return null;
   const we = [0, 6].includes(new Date(date + 'T12:00:00Z').getUTCDay()) ? 1 : 0;
-  let surv = 1, med = null, hi = null, d = elapsed;
+  let surv = 1, d = elapsed; const S = [[0, 1]];
   const now = startH + elapsed / 60;
   for (let k = 0; k < 72; k++) { const s = now + k * .25; if (!out && s >= 24) break;
     const tt = s * 2 * Math.PI / 24, x = {c1: Math.cos(tt), s1: Math.sin(tt), c2: Math.cos(2 * tt), s2: Math.sin(2 * tt), weekend: we, sunset: sunsetH - s, dur: Math.log1p(d)};
-    surv *= 1 - hazP(out ? Mo.return : Mo.leave, x); d += 15;
-    if (med == null && surv <= .5) med = (k + 1) * 15; if (hi == null && surv <= .15) { hi = (k + 1) * 15; break; } }
+    surv *= 1 - hazP(out ? Mo.return : Mo.leave, x); d += 15; S.push([(k + 1) * 15, surv]); }
   const lim = out ? 18 * 60 : cap;
-  return {med: med ?? lim, hi: hi ?? lim};
+  const at = q => { for (let i = 1; i < S.length; i++) if (S[i][1] <= q) { const [m0, s0] = S[i - 1], [m1, s1] = S[i]; return m0 + (m1 - m0) * (s0 - q) / Math.max(1e-9, s0 - s1); } return lim; };
+  const sv = m => { if (m <= 0) return 1; for (let i = 1; i < S.length; i++) if (S[i][0] >= m) { const [m0, s0] = S[i - 1], [m1, s1] = S[i]; return s0 + (s1 - s0) * (m - m0) / (m1 - m0); } return S[S.length - 1][1]; };
+  const med = at(.5), hi = at(.15);
+  return {med, hi, p30: sv(med - 30) - sv(med + 30), pStay: out ? 0 : S[S.length - 1][1]};
 }
 
-// the referee: on the last 14 days, which method called each kind of chapter better?
+// the referee: on the last 14 days, which of the three methods called each kind of chapter best?
+// (each past chapter is predicted using only the days before it). Also: who's best at "stays in or goes out?"
+const METHODS3 = ['clock', 'duration', 'hazard'];
+function remainingBy(method, F, chs, out, stage, el, nowH, date, cap, sunsetH, startH, before) {
+  if (method === 'clock') return clockRemaining(chs, out, stage, el, nowH, date, cap, before, {sigma: 2});
+  if (method === 'duration') return stagesRemaining(chs, out, stage, el, date, cap, before);
+  return hazardRemaining(F, out, startH, el, date, sunsetH, cap);
+}
 function referee(chs, F, sunsetH, todayDate) {
-  const score = {};
+  const score = {}, stay = {};
   const recent = chs.filter(c => dayIndex(todayDate) - dayIndex(c.date) <= 14 && c.date < todayDate);
   for (const c of recent) {
-    const cap = c.out ? 18 * 60 : (midnightAfter(c.start) - c.start) / 60, sH = ukAt(c.start).h;
+    const cap0 = c.out ? 18 * 60 : (midnightAfter(c.start) - c.start) / 60, sH = ukAt(c.start).h;
     for (const el of [0, 30, 60, 120, 240]) { if (el >= c.dur) break;
-      const truth = Math.min(c.dur - el, 360), s = score[c.stage] || (score[c.stage] = {stages: [], hazard: []});
-      const a = stagesRemaining(chs, c.out, c.stage, el, c.date, cap - el, c.date), b = hazardRemaining(F, c.out, sH, el, c.date, sunsetH, cap - el);
-      if (a && b) { s.stages.push(Math.abs(Math.min(a.med, 360) - truth)); s.hazard.push(Math.abs(Math.min(b.med, 360) - truth)); } }
+      const truth = Math.min(c.dur - el, 360), s = score[c.stage] || (score[c.stage] = {clock: [], duration: [], hazard: []});
+      const R = METHODS3.map(m => remainingBy(m, F, chs, c.out, c.stage, el, sH + el / 60, c.date, cap0 - el, sunsetH, sH, c.date));
+      if (R.every(Boolean)) {
+        METHODS3.forEach((m, i) => s[m].push(Math.abs(Math.min(R[i].med, 360) - truth)));
+        if (!c.out && sH + el / 60 >= 16) { const st = stay[c.stage] || (stay[c.stage] = {clock: [], duration: [], hazard: []});
+          METHODS3.forEach((m, i) => st[m].push(((R[i].pStay ?? (R[i].med >= cap0 - el - 1 ? 1 : 0)) >= .5) === !!c.staysIn ? 1 : 0)); }
+      } }
   }
-  const pick = {};
-  for (const k in score) { const m = x => x.reduce((p, q) => p + q, 0) / x.length, s = score[k];
-    pick[k] = {use: s.stages.length < 5 ? 'stages' : m(s.stages) <= m(s.hazard) ? 'stages' : 'hazard', stages: Math.round(m(s.stages)), hazard: Math.round(m(s.hazard)), n: s.stages.length}; }
+  const m = x => x.reduce((p, q) => p + q, 0) / x.length, pick = {};
+  for (const k in score) { const s = score[k], n = s.clock.length;
+    const best = n < 5 ? (k === 'lunchVisit' || k === 'morningVisit' || k === 'evening' ? 'duration' : 'clock') : METHODS3.reduce((a, b) => m(s[a]) <= m(s[b]) ? a : b);
+    pick[k] = {use: best, n, err: Object.fromEntries(METHODS3.map(x => [x, n ? Math.round(m(s[x])) : null]))}; }
+  for (const k in stay) { const s = stay[k], n = s.clock.length;
+    (pick[k] || (pick[k] = {})).stayUse = n < 5 ? 'hazard' : METHODS3.reduce((a, b) => m(s[a]) >= m(s[b]) ? a : b);
+    pick[k].stayRight = n ? Math.round(100 * m(s[pick[k].stayUse])) : null; }
   return pick;
 }
 
@@ -170,15 +213,26 @@ function think(F, mem, nowTs, state, sunsetH) {
   const stage = stageOf(state.out, sinceTs, trips.concat(state.out ? [] : []));
   const cap = (midnightAfter(nowTs) - nowTs) / 60;
   const ref = MIND.ref && MIND.refKey === trips.length ? MIND.ref : (MIND.refKey = trips.length, MIND.ref = referee(chs, F, sunsetH, u.date));
-  const use = (ref[stage] || {}).use || 'stages';
-  const a = stagesRemaining(chs, state.out, stage, elapsed, u.date, cap), b = hazardRemaining(F, state.out, ukAt(sinceTs).h, elapsed, u.date, sunsetH, cap);
-  const r = (use === 'hazard' ? b : a) || a || b;
+  // Which method answers what was fixed by the 14-day backtest (analysis/mind_backtest.js, 18 Nov - 1 Dec):
+  // out -> time-of-day model (29% within 30 min vs 19% before); home -> hazard (39% within 30 vs 30%); stays in tonight? -> hazard (72% vs 64%).
+  // The referee's live scores are still worked out and shown, but with 2 weeks of data they pick worse than this.
+  const pk = {use: state.out ? 'clock' : 'hazard', stayUse: 'hazard'}, use = pk.use;
+  const all = Object.fromEntries(METHODS3.map(m => [m, remainingBy(m, F, chs, state.out, stage, elapsed, u.h, u.date, cap, sunsetH, ukAt(sinceTs).h)]));
+  const r = all[use] || all.clock || all.duration || all.hazard;
+  // stays in tonight? from whichever method has been right most often about that
+  const sr = all[pk.stayUse || 'hazard'] || r, pStay = state.out ? 0 : (sr ? (sr.pStay ?? (sr.med >= cap - 1 ? 1 : 0)) : 0);
+  // how sure: the share of similar past chapters that ended within 30 min of the answer, shrunk for small samples
+  // (backtested 18 Nov - 1 Dec on every 15-min moment: says 35% on average, right 35% of the time)
+  const cp = r ? clockRemaining(chs, state.out, stage, elapsed, u.h, u.date, cap, null, {sigma: 2, center: r.med}) : null;
+  const sure = cp ? (cp.p30 * cp.eff + .32 * 6) / (cp.eff + 6) : null;
   const hab = habitsOf(mem.trips.filter(t => t[1] <= nowTs), u.date);
   const meals = mem.tags.filter(t => /^F/.test(t[1]) && t[0] <= nowTs && t[0] > nowTs - 14 * 3600 && ukAt(t[0]).date === u.date);
   const today = trips.filter(t => ukAt(t[1]).date === u.date);
-  const dinnerHomeToday = !state.out && ukAt(sinceTs).h >= 16.5 || meals.some(m => m[1] === 'Fd');
+  // he's had his evening at home today if he came in after 4:30pm and stayed 20+ min (or you tagged dinner)
+  const eveHome = trips.some((t, i) => ukAt(t[1]).date === u.date && ukAt(t[1]).h >= 16.5 && ((trips[i + 1] ? trips[i + 1][0] : (state.out ? sinceTs : nowTs)) - t[1]) >= 1200);
+  const dinnerHomeToday = (!state.out && ukAt(sinceTs).h >= 16.5) || eveHome || meals.some(m => m[1] === 'Fd');
   return {u, h: u.h, out: state.out, since: sinceTs, sinceH: ukAt(sinceTs).h, elapsed, stage, method: use, ref,
-    med: r ? r.med : null, hi: r ? r.hi : null, staysIn: !state.out && r && r.med >= cap - 1, cap,
+    med: r ? r.med : null, hi: r ? r.hi : null, staysIn: !state.out && pStay >= .5, pStay, sure, cap,
     at: r ? u.h + r.med / 60 : null, atHi: r ? u.h + r.hi / 60 : null,
     hab, eatGo: eatAndGo(mem), lastMeal: meals.length ? meals[meals.length - 1] : null, lunchDone: lunchDoneBy(trips, nowTs) || (!state.out && stage === 'lunchVisit'),
     tripsToday: today.length, dinnerHomeToday, chapters: chs};
@@ -193,45 +247,51 @@ function learned(mem, todayDate) {
   return {stages: out, trips: mem.trips.length, days: new Set(mem.trips.map(t => ukAt(t[0]).date)).size};
 }
 // The forecast card's "next up" item, shared so the card and the brain always say the same thing.
-const rdy=x=>Math.floor((x-10/60)*4)/4;  // 'have it ready' always lands before 'home around'
-function cardFrom(M){
+function cardCore(M){
   const h=M.h, B=M.at, hi=M.atHi, hab=M.hab, dinnerH=hab.dinner??19.25;
   const lunchOn=hab.lunch!=null&&hab.lunchDays>=Math.ceil(hab.of/2);
-  const bfast=x=>({label:'Breakfast',what:`Have it down by <em>${fmt(q15(x-10/60))}</em>`,why:`He usually heads out around ${fmt(q15(x))}.`,at:q15(x-10/60)});
-  const by=x=>hi!=null&&hi-B>.4?`, almost certainly by ${fmt(q15(hi))}`:'';
-  const late=(label)=>h<hi?{label,what:'He\'s due home <em>any minute</em>',why:`He's almost always back by ${fmt(q15(hi))}.`}
-    :{label,what:'Running late',why:`Later than usual: he's normally back by ${fmt(q15(hi))}. Worth a look outside.`,warn:true};
+  const bfast=x=>({label:'Breakfast',what:`Have it down by <em>${fmt((x-10/60))}</em>`,why:`He usually heads out around ${fmt((x))}.`,at:(x-10/60)});
+  const by=x=>hi!=null&&hi-B>.4?`, almost certainly by ${fmt((hi))}`:'';
+  const late=(label)=>h<hi?{label,what:'He\'s due home <em>any minute</em>',why:`He's almost always back by ${fmt((hi))}.`}
+    :{label,what:'Running late',why:`Later than usual: he's normally back by ${fmt((hi))}. Worth a look outside.`,warn:true};
   const leftToday=M.out||M.chapters.some(c=>c.out&&c.date===M.u.date);
   if(h<5||(!leftToday&&h<(hab.exit??7.5)+1.5)) return bfast(hab.exit??7.5);
   if(M.out){
     if(h>=22.5) return {label:'Bedtime',what:'Time to call him in',why:'He\'s still out, and it\'s past 10:30pm.',warn:true};
     if(B==null) return {label:'Next up',what:'He\'s out exploring',why:'Not enough history for this time of day yet.'};
     if(M.stage==='morning'&&!M.lunchDone){
-      if(B<10.75) return h<B?{label:'Snack',what:`He'll pop in around <em>${fmt(q15(B))}</em>`,why:'Probably for a quick bite before heading out again.',at:q15(B)}:late('Snack');
-      if(lunchOn&&B<16.5) return h<B?{label:'Lunch',what:`Get lunch ready for <em>${fmt(rdy(B))}</em>`,why:`He should be home around ${fmt(q15(B))}${by()}. He's come in for lunch on ${hab.lunchDays} of the last ${hab.of} days.`,at:rdy(B)}:late('Lunch');
+      if(B<10.75) return h<B?{label:'Snack',what:`He'll pop in around <em>${fmt((B))}</em>`,why:'Probably for a quick bite before heading out again.',at:(B)}:late('Snack');
+      if(lunchOn&&B<16.5) return h<B?{label:'Lunch',what:`Get lunch ready for <em>${fmt((B-10/60))}</em>`,why:`He should be home around ${fmt((B))}${by()}. He's come in for lunch on ${hab.lunchDays} of the last ${hab.of} days.`,at:(B-10/60)}:late('Lunch');
     }
-    if(M.stage==='stroll'&&M.dinnerHomeToday) return h<hi?{label:'Bedtime',what:`Check he's back by <em>${fmt(q15(hi))}</em>`,why:`He's on an evening stroll. Probably home around ${fmt(q15(B))}.`,at:q15(hi)}:late('Bedtime');
-    return h<B?{label:'Dinner',what:`Get it ready for <em>${fmt(rdy(B))}</em>`,why:`He should be home around ${fmt(q15(B))}${by()}.`,at:rdy(B)}:late('Dinner');
+    if(M.stage==='stroll'&&M.dinnerHomeToday) return h<hi?{label:'Bedtime',what:`Check he's back by <em>${fmt((hi))}</em>`,why:`He's on an evening stroll. Probably home around ${fmt((B))}.`,at:(hi)}:late('Bedtime');
+    return h<B?{label:'Dinner',what:`Get it ready for <em>${fmt((B-10/60))}</em>`,why:`He should be home around ${fmt((B))}${by()}.`,at:(B-10/60)}:late('Dinner');
   }
   // home
   const justIn=h-M.sinceH<.75, goesAt=M.staysIn?null:B;
   if(h>=22.5) { const x=hab.exit??7.5; return {...bfast(x),label:'Tomorrow\'s breakfast',at:null}; }
-  if(M.stage==='morningVisit') return {label:'Snack',what:'He\'s popped in',why:goesAt?`Probably after a snack. He'll likely head out again around ${fmt(q15(goesAt))}.`:'He might be settling in for a while.'};
+  if(M.stage==='morningVisit') return {label:'Snack',what:'He\'s popped in',why:goesAt?`Probably after a snack. He'll likely head out again around ${fmt((goesAt))}.`:'He might be settling in for a while.'};
   if(M.stage==='lunchVisit'&&h<16.5){
     const meal=M.lastMeal&&/^F/.test(M.lastMeal[1])&&(Date.now()/1000-M.lastMeal[0])<2700?M.lastMeal:null;
     if(meal&&M.eatGo){const go=Math.max(h,ukAt(meal[0]).h+M.eatGo.med/60);
-      return {label:'Lunch',what:'He\'s eaten',why:`He usually heads back out within ${Math.round(M.eatGo.med)} min of eating, so around ${fmt(q15(go))}.`};}
-    if(justIn&&goesAt) return {label:'Lunch',what:'He\'s in for lunch',why:`He'll probably head back out around ${fmt(q15(goesAt))}.`};
-    if(goesAt) return {label:'Dinner',what:`Dinner around <em>${fmt(q15(Math.max(dinnerH,goesAt+1)))}</em>`,why:`He'll probably head out again around ${fmt(q15(goesAt))} first.`,at:q15(Math.max(dinnerH,goesAt+1)-10/60)};
+      return {label:'Lunch',what:'He\'s eaten',why:`He usually heads back out within ${Math.round(M.eatGo.med)} min of eating, so around ${fmt((go))}.`};}
+    if(justIn&&goesAt) return {label:'Lunch',what:'He\'s in for lunch',why:`He'll probably head back out around ${fmt((goesAt))}.`};
+    if(goesAt) return {label:'Dinner',what:`Dinner around <em>${fmt((Math.max(dinnerH,goesAt+1)))}</em>`,why:`He'll probably head out again around ${fmt((goesAt))} first.`,at:(Math.max(dinnerH,goesAt+1)-10/60)};
   }
   // evening at home (or home since the afternoon): dinner, then bedtime
   const ateDinner=(M.lastMeal&&M.lastMeal[1]==='Fd')||h>dinnerH+.75||(M.stage==='evening'&&!justIn);
   if(!ateDinner){
-    if(M.stage==='evening') return {label:'Dinner',what:'He\'s home for dinner',why:goesAt&&goesAt<22.5?`He might pop out again around ${fmt(q15(goesAt))}.`:'He\'ll probably stay in tonight.'};
-    const d=q15(Math.max(h,dinnerH-10/60));
-    return {label:'Dinner',what:d<=h+.1?'Dinner time':`Dinner at <em>${fmt(d)}</em>`,why:goesAt&&goesAt<22.5?`He's home. He might pop out around ${fmt(q15(goesAt))} after.`:'He\'s home and will probably stay in.',at:d};
+    if(M.stage==='evening') return {label:'Dinner',what:'He\'s home for dinner',why:goesAt&&goesAt<22.5?`He might pop out again around ${fmt((goesAt))}.`:'He\'ll probably stay in tonight.'};
+    const d=(Math.max(h,dinnerH-10/60));
+    return {label:'Dinner',what:d<=h+.1?'Dinner time':`Dinner at <em>${fmt(d)}</em>`,why:goesAt&&goesAt<22.5?`He's home. He might pop out around ${fmt((goesAt))} after.`:'He\'s home and will probably stay in.',at:d};
   }
-  if(goesAt&&goesAt<22.5) return {label:'Bedtime',what:`He may pop out around <em>${fmt(q15(goesAt))}</em>`,why:'If he does, check he\'s back by 10:30pm.',at:q15(goesAt)};
+  if(goesAt&&goesAt<22.5) return {label:'Bedtime',what:`He may pop out around <em>${fmt((goesAt))}</em>`,why:'If he does, check he\'s back by 10:30pm.',at:(goesAt)};
   return {label:'Bedtime',what:'He\'s in for the night',why:'If he pops out again, check on him at 10:30pm.'};
+}
+// ...plus how sure it is (calibrated, see think()): about the time, or about him staying in.
+function cardFrom(M){
+  const c=cardCore(M); if(/Breakfast/.test(c.label)) return c;
+  const stays=!M.out&&M.staysIn&&/in for the night|stay in/.test((c.what||'')+(c.why||''));
+  const p=stays?M.pStay:M.sure; if(p==null) return c;
+  return {...c,conf:Math.round(100*p),confText:stays?'sure he stays in':'sure, give or take 30 min'};
 }
 // ==/MIND==
