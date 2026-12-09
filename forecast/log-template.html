@@ -27,10 +27,10 @@
 html,body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.55 var(--f-body);-webkit-font-smoothing:antialiased}
 body{background:radial-gradient(1200px 600px at 50% -200px,var(--bg2),var(--bg) 70%) fixed}
 .wrap{max-width:680px;margin:0 auto;padding:20px 16px 64px;display:flex;flex-direction:column;gap:18px}
-.hero{position:relative;height:250px;margin:0 -16px}
+.hero{position:relative;height:150px;margin:0 -16px}
 #net{position:absolute;inset:0;width:100%;height:100%}
 .hero .title{position:absolute;left:16px;right:16px;bottom:6px}
-h1{font-family:var(--f-display);font-weight:700;font-size:2.3rem;margin:0;letter-spacing:-.02em;line-height:1}
+h1{font-family:var(--f-display);font-weight:700;font-size:1.9rem;margin:0;letter-spacing:-.02em;line-height:1}
 .sub{margin:6px 0 0;color:var(--ink-2)}
 .chip{display:inline-flex;align-items:center;gap:8px;font-family:var(--f-mono);font-size:.8rem;padding:5px 11px;border-radius:999px;border:1px solid var(--line);color:var(--ink-2);background:var(--panel)}
 .chip i{width:8px;height:8px;border-radius:50%;background:var(--muted)}
@@ -77,6 +77,14 @@ td small{display:block;color:var(--muted);font-size:.76rem}
 .ok{color:var(--home)} .meh{color:var(--out)} .bad{color:var(--warn)}
 .score{display:flex;gap:14px;flex-wrap:wrap;margin-top:12px;font:500 .8rem var(--f-mono);color:var(--ink-2)}
 .fresh{font:500 .76rem var(--f-mono);color:var(--muted);margin:0}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.tile{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:14px 12px}
+.tile b{display:block;font:700 1.6rem var(--f-display);color:var(--ink)}.tile span{display:block;font-size:.78rem;color:var(--muted);line-height:1.3;margin-top:2px}
+.tile.ok b{color:var(--home)}.tile.meh b{color:var(--out)}
+.tipline{margin:0;font-size:.9rem;color:var(--ink-2);border:1px dashed var(--line);border-radius:14px;padding:10px 14px}
+.sub3{font:600 .95rem var(--f-display);margin:18px 0 8px;color:var(--ink)}.sub3:first-of-type{margin-top:4px}
+#strip svg{display:block;width:100%;height:auto;overflow:visible}#strip text{font:500 15px var(--f-mono);fill:var(--muted)}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:.78rem;color:var(--muted);margin-top:6px}.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
 .meter{margin:14px 0 6px}.meter .row{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:.88rem;color:var(--ink-2)}
 .meter .row b{font:700 1.5rem var(--f-display);color:var(--ink)}
 .meter .bar{height:8px;border-radius:999px;background:var(--line);overflow:hidden;margin-top:8px}.meter .bar i{display:block;height:100%;background:linear-gradient(90deg,var(--cyan),var(--violet));border-radius:999px}
@@ -102,19 +110,24 @@ a{color:inherit}
 <body>
 <main class="wrap">
   <section class="hero" aria-hidden="true"><svg id="net"></svg>
-    <div class="title"><h1>Leo's brain</h1><p class="sub">A small learning model that watches Leo's tracker and gets smarter with every trip.</p></div>
+    <div class="title"><h1>Leo's brain</h1><p class="sub">Live predictions from his tracker, and how right they've been.</p></div>
   </section>
 
   <section class="panel" id="nowp"><p class="k">Right now</p><p class="big">Listening for Leo…</p></section>
 
-  <section class="panel"><p class="k">Today</p><div class="chapters" id="chapters"></div><ol class="calls" id="calls"></ol></section>
+  <section class="panel"><p class="k">Today</p><div id="strip"></div><p class="say" id="daysum" style="margin-top:8px"></p></section>
 
-  <details class="panel fold" open><summary><span class="k">How I've been doing</span></summary>
-    <p class="say" style="margin:4px 0 12px">Every call from the last 7 days, graded with only what I knew at the time.</p><div id="report"></div></details>
+  <section class="tiles" id="tiles"></section>
 
-  <details class="panel fold"><summary><span class="k">What I need from you</span><span class="peek" id="needpeek"></span></summary><ol class="needs" id="needs"></ol></details>
+  <p class="tipline" id="tip"></p>
 
-  <details class="panel fold"><summary><span class="k">What I've learned</span></summary><div class="stats" id="stats"></div><ul class="learn" id="learn"></ul></details>
+  <details class="panel fold"><summary><span class="k">More detail</span></summary>
+    <h3 class="sub3">Today's calls</h3><ol class="calls" id="calls"></ol>
+    <h3 class="sub3">Last 7 days</h3><div id="report"></div>
+    <h3 class="sub3">What I need from you</h3><span id="needpeek" hidden></span><ol class="needs" id="needs"></ol>
+    <h3 class="sub3">What I've learned</h3><div class="stats" id="stats"></div><ul class="learn" id="learn"></ul>
+    <div id="chapters" hidden></div>
+  </details>
 
   <p class="fresh" id="fresh"></p>
   <p class="fresh"><a href="../">← Leo's forecast</a></p>
@@ -251,15 +264,34 @@ function draw(){
   document.getElementById('chapters').innerHTML=chHtml;
 
   // ---- today's calls: for each chapter, the windows it committed to and how they went
-  const day0=nowTs-(u.h*3600), callRows=[], f=ts=>fmt(ukAt(ts).h);
+  const day0=nowTs-(u.h*3600), callRows=[], f=ts=>fmt(ukAt(ts).h), daySp=[];
   for(const sp of spellsOn(trips, day0+5*3600, day0+30*3600, nowTs)){
-    const ws=callsFor(sp, mem, nowTs, sunsetOn(u.date));
+    const ws=callsFor(sp, mem, nowTs, sunsetOn(u.date)); daySp.push({sp,ws});
     const ev=sp.out?`Went out`:`Came home`, endTxt=sp.end?`${sp.out?'home':'out'} at ${f(sp.end)}`:'still going';
     const chips=ws.map(w=>w.stay?`<span class="${sp.end==null?'live':'off'}">expected him to stay in (${Math.round(100*w.p)}%)</span>`
       :`<span class="${w.res}">${f(w.a)}–${f(w.b)} · ${Math.round(100*w.p)}%${w.res==='hit'?' ✓':w.res==='off'?' ✗':''}</span>`).join('');
     callRows.push(`<li><time>${f(sp.start)}</time><div><b>${ev}</b> <span style="color:var(--muted)">· ${endTxt}</span><div class="w">${chips}</div></div></li>`);
   }
   document.getElementById('calls').innerHTML=callRows.reverse().join('')||'<li class="empty">Nothing yet today.</li>';
+
+  // ---- today as one bar: 6am to midnight. Out = orange, home = green, the window I'm holding = outlined, ✓/✗ = how each call landed
+  { const A=day0+6*3600, B=day0+24*3600, Wd=600, X=t=>18+(Math.min(B,Math.max(A,t))-A)/(B-A)*(Wd-36), y=30, hgt=28;
+    let g=`<svg viewBox="0 0 ${Wd} 92" role="img" aria-label="Leo's day so far, and my current prediction">`;
+    for(let hh=6;hh<=24;hh+=3){const x=X(day0+hh*3600);g+=`<line x1="${x}" x2="${x}" y1="${y-4}" y2="${y+hgt+4}" stroke="var(--line)"/><text x="${x}" y="${y+hgt+22}" text-anchor="middle">${hh===24?'12am':fmt(hh).replace(':00','')}</text>`}
+    const T=trips.slice().sort((a,b)=>a[0]-b[0]);
+    // home background, then trips out
+    g+=`<rect x="${X(A)}" y="${y}" width="${Math.max(0,X(Math.min(nowTs,B))-X(A))}" height="${hgt}" rx="6" fill="var(--home)" opacity=".28"/>`;
+    for(const t of T){ if(t[1]<A||t[0]>Math.min(nowTs,B)) continue; g+=`<rect x="${X(t[0])}" y="${y}" width="${Math.max(2,X(Math.min(t[1],nowTs))-X(t[0]))}" height="${hgt}" rx="4" fill="var(--out)" opacity=".85"><title>Out ${f(t[0])}–${t[1]>nowTs?'now':f(t[1])}</title></rect>`; }
+    // the window I'm holding now
+    if(LK&&!stays&&LK.to>nowTs){ g+=`<rect x="${X(LK.from)}" y="${y-3}" width="${Math.max(4,X(LK.to)-X(LK.from))}" height="${hgt+6}" rx="7" fill="var(--cyan)" opacity=".18" stroke="var(--cyan)" stroke-width="1.6" stroke-dasharray="4 3"><title>My window: ${f(LK.from)}–${f(LK.to)} (${Math.round(100*LK.pNow)}%)</title></rect>`; }
+    // how each finished call landed
+    let hits=0,calls=0;
+    for(const {sp,ws} of daySp){ if(sp.end==null) continue; const w=ws[ws.length-1]; if(!w||w.stay) continue; calls++; const ok=w.res==='hit'; if(ok) hits++;
+      g+=`<text x="${X(sp.end)}" y="${y-8}" text-anchor="middle" style="font-size:20px;font-weight:700;fill:${ok?'var(--home)':'var(--out)'}">${ok?'✓':'✗'}<title>${sp.out?'Home':'Out'} at ${f(sp.end)}: ${ok?'inside':'outside'} my ${f(w.a)}–${f(w.b)} window</title></text>`; }
+    g+=`<line x1="${X(nowTs)}" x2="${X(nowTs)}" y1="${y-6}" y2="${y+hgt+6}" stroke="var(--ink)" stroke-width="2"/></svg>`;
+    document.getElementById('strip').innerHTML=g+`<div class="legend"><span><i style="background:var(--out)"></i>out</span><span><i style="background:var(--home);opacity:.5"></i>home</span><span><i style="border:1.5px dashed var(--cyan)"></i>my current window</span><span>✓/✗ my call when he moved</span></div>`;
+    const firsts=daySp.filter(x=>x.sp.end!=null&&x.ws[0]&&!x.ws[0].stay), firstHits=firsts.filter(x=>x.ws[0].res==='hit').length;
+    document.getElementById('daysum').textContent=calls?`${calls} moves today. He moved inside the window I was holding ${hits} time${hits===1?'':'s'}; my first guess was right ${firstHits} of ${firsts.length}.`:'No moves yet today.'; }
 
   // ---- what I need from you
   const NDS=needs(M,mem,u.date); document.getElementById('needpeek').textContent=NDS[0]?NDS[0].icon+' '+NDS[0].do.split(' (')[0]:'';
@@ -296,6 +328,11 @@ function draw(){
     <div class="score"><span>Week: ${tN?Math.round(100*tFirst/tN):0}% right first time · ${tW?Math.round(100*tHit/tW):0}% of all ${tW} windows came true · I'd said ${tW?Math.round(100*saidSum/tW):0}% on average</span></div>
     <p class="say" style="margin-top:8px;font-size:.85rem">A call = each time he went out or came in. Every window I committed to counts, including ones that passed without him. If "I'd said" matches "came true", my % is honest.</p>`;
 
+  { const pc=(a,b)=>b?Math.round(100*a/b):0, came=pc(tHit,tW), said=tW?Math.round(100*saidSum/tW):0, gap=said-came;
+    document.getElementById('tiles').innerHTML=`<div class="tile ${Math.abs(gap)<=6?'ok':'meh'}"><b>${came}%</b><span>of my windows came true this week</span></div>`
+      +`<div class="tile"><b>${said}%</b><span>what I said they would${Math.abs(gap)<=6?' (honest)':gap>0?' (a bit hopeful)':' (a bit modest)'}</span></div>`
+      +`<div class="tile"><b>${pc(tFirst,tN)}%</b><span>right first time, ${tN} moves</span></div>`;
+    const nd=NDS[0]; document.getElementById('tip').innerHTML=nd?`${nd.icon} <b>Help me get surer:</b> ${nd.do}`:''; }
   const age=L?Math.round((Date.now()-L.ts)/60000):null;
   fresh.textContent=`${live?`Live from the tracker · ${age<2?'just now':age+' min ago'}`:'Tracker quiet: working from memory'} · memory ${BM?'from the board, updated '+Math.round((nowTs-BM.ts)/60)+' min ago':'from the last published history'}.`;
 }
