@@ -198,7 +198,8 @@ function fitLogistic(X, y, w) {
 }
 function clockModels(trips, todayDate) {
   // refitted once per day, on everything remembered before today
-  const key = todayDate + '|' + trips.length; MIND.lrc = MIND.lrc || {};
+  const dd = Date.parse(todayDate + 'T12:00:00Z') / 1000, cut = dd - ukAt(dd).h * 3600;
+  const key = todayDate + '|' + trips.filter(x => x[1] <= cut).length; MIND.lrc = MIND.lrc || {};
   if (MIND.lrc[key] !== undefined) return MIND.lrc[key];
   const d0 = Date.parse(todayDate + 'T12:00:00Z') / 1000, start = d0 - ukAt(d0).h * 3600;
   const S = slotsFrom(trips.filter(x => x[1] <= start), start), ref = dayIndex(todayDate), M = {};
@@ -456,7 +457,8 @@ function isoMap(pairs, prior) {
 // first step: shrink the raw share for small samples (few similar past days = less sure)
 const shrinkP = cp => (cp.p30 * cp.eff + .32 * 6) / (cp.eff + 6);
 function selfCheck(F, mem, todayDate, sunsetH) {
-  const key = mem.trips.length + '|' + todayDate;
+  const dd = Date.parse(todayDate + 'T12:00:00Z') / 1000, cut = dd - ukAt(dd).h * 3600;
+  const key = mem.trips.filter(x => x[1] <= cut).length + '|' + todayDate;
   if (MIND.check && MIND.checkKey === key) return MIND.check;
   const T = mem.trips, out = [], st = [], pits = [], wins = [];
   const days = []; for (let i = 21; i >= 1; i--) days.push(new Date(Date.parse(todayDate + 'T12:00:00Z') - i * 864e5).toISOString().slice(0, 10));
@@ -505,7 +507,7 @@ function askWhat(M, liveQuietMin, answered) {
   if (!unsure) return null;
   if (!M.out && M.stage === 'lunchVisit' && M.h < 16.5 && !was('Fl') && !was('N'))
     return {id: 'lunch', q: 'Has he eaten?', why: 'If he has, he usually heads straight back out.', a: [['Yes', 'Fl'], ['Not yet', 'N']]};
-  if (!M.out && M.h >= 16.5 && !was('Fd') && !was('N'))
+  if (!M.out && M.h >= 16.5 && M.h < 22 && !was('Fd') && !was('N'))
     return {id: 'dinner', q: 'Has he had his dinner?', why: 'After dinner he usually settles in for the night.', a: [['Yes', 'Fd'], ['Not yet', 'N']]};
   return null;
 }
@@ -613,11 +615,11 @@ function cardCore(M){
 function cardFrom(M){
   const c0=cardCore(M), pl=(M.placed||[]).filter(p=>Date.now()/1000-p.tapped<3600).pop();
   const MEAL={Fb:'Breakfast',Fl:'Lunch',Fd:'Dinner',Fs:'Snack',N:'"Didn\'t eat"'};
-  const c=pl?{...c0,note:`${MEAL[pl.code]||'Meal'} noted for his ${fmt(ukAt(pl.from).h)}–${fmt(ukAt(pl.to).h)} visit home.`}:c0; if(/Breakfast/.test(c.label)) return c;
-  const stays=!M.out&&M.staysIn&&/in for the night|stay in/.test((c.what||'')+(c.why||''));
+  const c=pl?{...c0,note:`${MEAL[pl.code]||'Meal'} noted for his ${fmt(ukAt(pl.from).h)}–${fmt(ukAt(pl.to).h)} visit home.`}:c0; if(/breakfast/i.test(c.label)) return c;
+  const stays=!M.out&&M.staysIn&&/in for the night|stay in/.test((c.what||'')+(c.why||'')); if(/Bedtime/.test(c.label)&&!M.out&&!stays) return c;
   const p=stays?M.pStay:M.sure; if(p==null) return c;
   if(!stays&&M.lock){ const L=M.lock,d=Math.round(100*(L.pNow-L.was)),arrow=d>=3?'↑':d<=-3?'↓':'→';
-    return {...c,conf:Math.round(100*L.pNow),confText:`${M.out?'chance he\'s home in that window':'chance he heads out in that window'} · ${arrow} ${d>=3||d<=-3?`from ${Math.round(100*L.was)}% at ${fmt(ukAt(L.wasAt).h)}`:'steady'}`,trail:L.trail}; }
+    return {...c,conf:Math.round(100*L.pNow),confText:M.out?'chance he\'s home in that window':'chance he heads out in that window',trend:d,trail:L.trail}; }
   return {...c,conf:Math.round(100*p),confText:stays?'sure he stays in':M.out?'chance he\'s home in that hour':'chance he heads out in that hour'};
 }
 // ==/MIND==

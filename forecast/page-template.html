@@ -27,21 +27,30 @@ html,body{height:100%}
 body{margin:0;background:var(--page);color:var(--ink);font-family:var(--f-body);font-size:17px;line-height:1.5;
   padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px));padding-block:24px}
 .wrap{max-width:560px;min-height:100%;margin:0 auto;display:flex;flex-direction:column;justify-content:center;gap:22px}
-.top{display:flex;align-items:flex-end;justify-content:space-between;gap:12px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px}
 h1{font-family:var(--f-display);font-weight:800;font-size:1.6rem;margin:0;letter-spacing:-.01em}
-.top .cat{width:150px;flex:none}
-.top .cat svg{max-height:44px}
-.now{display:inline-flex;align-items:center;gap:9px;align-self:flex-start;border-radius:999px;padding:8px 16px;font-weight:600}
+.now{display:inline-flex;align-items:center;gap:8px;border-radius:999px;padding:7px 14px;font-weight:600;font-size:.92rem}
 .now.out{background:var(--out-bg);color:var(--out-ink)} .now.home{background:var(--home-bg);color:var(--home-ink)}
 .now i{width:9px;height:9px;border-radius:50%;background:currentColor}
 @media (prefers-reduced-motion: no-preference){.now i{animation:pulse 2s ease-in-out infinite}}
 @keyframes pulse{50%{opacity:.3}}
-.next{background:var(--card);border:1px solid var(--line);border-radius:26px;padding:28px 26px 30px;display:flex;flex-direction:column;gap:10px}
+.next{background:var(--card);border:1px solid var(--line);border-radius:26px;padding:26px 24px;display:flex;flex-direction:column;gap:12px}
 .next.warn{background:var(--warn-bg);border-color:transparent}
 .label{font-size:.8rem;font-weight:600;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
 .what{font-family:var(--f-display);font-weight:800;font-size:clamp(2.1rem,9vw,3rem);line-height:1.02;letter-spacing:-.02em;text-wrap:balance}
 .what em{font-style:normal;color:var(--out)}
-.why{font-size:1.1rem;color:var(--ink-2)}
+.why{font-size:1.05rem;color:var(--ink-2);margin:0}
+.note{font-size:.9rem;color:var(--ink-2);margin:0}
+.meter{display:flex;flex-direction:column;gap:7px;margin-top:4px}
+.meter .row{display:flex;align-items:baseline;justify-content:space-between;gap:10px;font-size:.9rem;color:var(--muted)}
+.meter .row b{font:800 1.35rem var(--f-display);color:var(--ink)}
+.meter .bar{height:8px;border-radius:999px;background:var(--line);overflow:hidden}
+.meter .bar i{display:block;height:100%;border-radius:999px;background:var(--out);transition:width .6s}
+.trend{font-weight:600;font-size:.82rem;border-radius:999px;padding:2px 9px;background:var(--page)}
+.trend.up{color:#1a8f55}.trend.down{color:var(--out)}
+.tip{margin:0;font-size:.88rem;color:var(--ink-2);background:var(--card);border:1px dashed var(--line);border-radius:16px;padding:10px 14px}
+.tip a,.foot a{color:inherit}
+.foot{display:flex;justify-content:space-between;gap:12px;font-size:.82rem;color:var(--muted)}
 .count{font-size:.95rem;color:var(--muted)}
 .fresh{font-size:.82rem;color:var(--muted)}
 .ask{margin-top:6px;border-top:1px solid var(--line);padding-top:14px;display:flex;flex-direction:column;gap:6px}
@@ -52,15 +61,13 @@ __CATCSS__
 </head>
 <body>
 <main class="wrap">
-  <div class="top"><h1>Leo</h1><div class="cat anim" data-scene="stroll"></div></div>
-  <span class="now" id="now" hidden><i></i><span></span></span>
+  <header class="top"><h1>Leo</h1><span class="now" id="now" hidden><i></i><span></span></span></header>
   <section class="next" id="next">
     <span class="label">Next up</span>
     <div class="what">Checking on Leo…</div>
   </section>
-  <p class="fresh" id="fresh"></p>
-  <p class="fresh" id="help"></p>
-  <p class="fresh"><a href="log/" style="color:inherit">🧠 What Leo's brain is thinking →</a></p>
+  <p class="tip" id="help" hidden></p>
+  <footer class="foot"><span id="fresh"></span><a href="log/">🧠 Leo's brain →</a></footer>
 </main>
 <script>
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -162,7 +169,7 @@ function decide(F){
   const W=withAnswers(memoryNow(),L,ANS);
   const M=think(F,W.mem,Date.now()/1000,W.state,sunsetH);
   try{ const lk=committed(F,W.mem,Date.now()/1000,W.state,sunsetH,M); if(lk){ M.lock=lk; const h0=M.h,n0=Date.now()/1000; M.readyAt=Math.max(h0,h0+(lk.from-n0)/3600-10/60); M.at=h0+((lk.from+lk.to)/2-n0)/3600; } }catch(_){}
-  try{const nd=needs(M,W.mem,date)[0];const el=document.getElementById('help');if(el&&nd&&isOwner())el.innerHTML=`${nd.icon} <b>Help me get surer:</b> ${nd.do}. <a href="log/" style="color:inherit">Why?</a>`;}catch(_){}
+  try{const nd=needs(M,W.mem,date)[0];const el=document.getElementById('help');if(el&&nd&&isOwner()){el.hidden=false;el.innerHTML=`${nd.icon} <b>Help me get surer:</b> ${nd.do}. <a href="log/">Why?</a>`;}}catch(_){}
   const c=cardFrom(M); c.ask=isOwner()?askWhat(M,(L.heard_ago_s>=0?L.heard_ago_s/60:0)+(Date.now()-L.ts)/60000,ANS.filter(a=>Date.now()/1000-a.ts<6*3600).map(a=>a.code)):null; return c;
 }
 
@@ -188,7 +195,10 @@ function render(){
   else if(T&&T.since){pill.hidden=false;pill.className=`now ${T.state}`;pill.querySelector('span').textContent=`${T.state==='out'?'Out':'Home'} since ${fmt(toH(T.since))}`;}
   const el=document.getElementById('next');
   el.className='next'+(n.warn?' warn':'');
-  el.innerHTML=`<span class="label">Next up · ${n.label}</span><div class="what">${n.what}</div>${n.why?`<p class="why">${n.why}</p>`:''}${n.note?`<p class="count">🍽️ ${n.note}</p>`:''}${n.conf!=null?`<p class="count"><b style="color:var(--ink)">${n.conf}%</b> ${n.confText}${n.at!=null&&n.at>h?` · ${inT(h,n.at)}`:''}</p>`:n.at!=null&&n.at>h?`<p class="count">${inT(h,n.at)}</p>`:''}`+(n.ask?`<div class="ask"><b>${n.ask.q}</b><span>${n.ask.why} Your answer helps me be surer.</span><div>${n.ask.a.map(([t,c])=>`<button data-code="${c}" data-q="${n.ask.id}">${t}</button>`).join('')}</div></div>`:'');
+  const tr=n.trend!=null&&Math.abs(n.trend)>=3?`<span class="trend ${n.trend>0?'up':'down'}">${n.trend>0?'↑':'↓'} ${Math.abs(n.trend)} pts</span>`:'';
+  const meter=n.conf!=null?`<div class="meter"><div class="row"><span><b>${n.conf}%</b> ${n.confText}</span>${tr}</div><div class="bar"><i style="width:${Math.max(2,Math.min(100,n.conf))}%"></i></div>${n.at!=null&&n.at>h?`<div class="row"><span>${inT(h,n.at)}</span></div>`:''}</div>`
+    :n.at!=null&&n.at>h?`<p class="count">${inT(h,n.at)}</p>`:'';
+  el.innerHTML=`<span class="label">Next up · ${n.label}</span><div class="what">${n.what}</div>${n.why?`<p class="why">${n.why}</p>`:''}${n.note?`<p class="note">🍽️ ${n.note}</p>`:''}${meter}`+(n.ask?`<div class="ask"><b>${n.ask.q}</b><span>${n.ask.why}</span><div>${n.ask.a.map(([t,c])=>`<button data-code="${c}" data-q="${n.ask.id}">${t}</button>`).join('')}</div></div>`:'');
   el.querySelectorAll('.ask button').forEach(b=>b.onclick=async()=>{b.parentNode.innerHTML='Thanks, updating…';ANS.push(await sendAnswer(b.dataset.code,b.dataset.q));render();});
   const age=Math.round((Date.now()-new Date(F.generated))/60000);
   document.getElementById('fresh').textContent=stale?`Following his usual routine. Live updates paused (last one ${age<1440?Math.round(age/60)+' h':Math.round(age/1440)+' days'} ago).`
