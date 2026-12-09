@@ -151,15 +151,75 @@ function clockRemaining(chs, out, stage, elapsed, nowH, refDate, cap, beforeDate
   return {med, hi, p30, pStay, n: pool.length, eff: tot * tot / w.reduce((a, b) => a + b * b, 0), stage};
 }
 
+// ---------------------------------------------------------------- the clock model, retrained here every day
+// Engine search (analysis/engine_search.py, rolling origin 24 Nov - 9 Dec) picked: logistic hazards on
+// time of day + how his day has gone so far (lunch visit yet, hours out, trips), recent days weighted
+// (half-life 7 days), refitted every day. It's fitted right here in the page from his memory, once a day,
+// so it keeps learning without the Mac. (Weather and boosted trees overfit, so they're out.)
+let LR_HALF_LIFE = 7, LR_C = .5, LR_FEATS = 'lunch';  // fair test 2-9 Dec vs the 1 Dec model: log 4.61 -> 4.46, CRPS 84 -> 73 min
+function slotsFrom(trips, untilTs) {
+  // 15-min slots from the first remembered day to untilTs: state, next state, time of day, day so far
+  if (!trips.length) return [];
+  const first = trips[0][0], d0 = first - ukAt(first).h * 3600, out = [];
+  let ti = 0;
+  for (let t = Math.ceil(d0 / 900) * 900; t + 900 <= untilTs; t += 900) {
+    while (ti < trips.length && trips[ti][1] <= t) ti++;
+    const isOut = ti < trips.length && trips[ti][0] <= t, nxtOut = trips.some(x => x[0] <= t + 900 && x[1] > t + 900);
+    const u = ukAt(t);
+    // overnight hours stay in: some homecomings happen after midnight, and the model needs to see them
+    const c = dayContext(trips, t);
+    out.push({t, out: isOut, flip: isOut !== nxtOut, h: u.h, date: u.date, lunch: c.lunch == null ? 0 : 1, outh: c.outMin / 60, ntr: c.n});
+  }
+  return out;
+}
+function xOf(h, lunch, outh, ntr) { const a = h * 2 * Math.PI / 24, base = [Math.cos(a), Math.sin(a), Math.cos(2 * a), Math.sin(2 * a)];
+  return LR_FEATS === 'time' ? base : LR_FEATS === 'lunch' ? base.concat([lunch]) : base.concat([lunch, outh, ntr]); }
+function fitLogistic(X, y, w) {
+  // L2 logistic regression by Newton steps on standardised features (as sklearn, C = LR_C)
+  const n = X.length, k = X[0].length, mean = Array(k).fill(0), sc = Array(k).fill(0), W = w.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < n; i++) for (let j = 0; j < k; j++) mean[j] += w[i] * X[i][j] / W;
+  for (let i = 0; i < n; i++) for (let j = 0; j < k; j++) sc[j] += w[i] * (X[i][j] - mean[j]) ** 2 / W;
+  for (let j = 0; j < k; j++) sc[j] = Math.sqrt(sc[j]) || 1;
+  const Z = X.map(r => [1, ...r.map((v, j) => (v - mean[j]) / sc[j])]), b = Array(k + 1).fill(0);
+  for (let it = 0; it < 25; it++) {
+    const g = Array(k + 1).fill(0), Hm = Array.from({length: k + 1}, () => Array(k + 1).fill(0));
+    for (let i = 0; i < n; i++) { let z = 0; for (let j = 0; j <= k; j++) z += b[j] * Z[i][j];
+      const p = 1 / (1 + Math.exp(-z)), r = w[i] * (p - y[i]), v = w[i] * p * (1 - p);
+      for (let j = 0; j <= k; j++) { g[j] += r * Z[i][j]; for (let l = 0; l <= k; l++) Hm[j][l] += v * Z[i][j] * Z[i][l]; } }
+    for (let j = 1; j <= k; j++) { g[j] += b[j] / LR_C; Hm[j][j] += 1 / LR_C; }
+    const A = Hm.map((r, i) => [...r, g[i]]);              // solve H d = g (Gauss-Jordan)
+    for (let c = 0; c <= k; c++) { let piv = c; for (let r = c + 1; r <= k; r++) if (Math.abs(A[r][c]) > Math.abs(A[piv][c])) piv = r;
+      [A[c], A[piv]] = [A[piv], A[c]]; const d = A[c][c] || 1e-9; for (let l = c; l <= k + 1; l++) A[c][l] /= d;
+      for (let r = 0; r <= k; r++) if (r !== c) { const f = A[r][c]; for (let l = c; l <= k + 1; l++) A[r][l] -= f * A[c][l]; } }
+    let step = 0; for (let j = 0; j <= k; j++) { b[j] -= A[j][k + 1]; step = Math.max(step, Math.abs(A[j][k + 1])); }
+    if (step < 1e-6) break;
+  }
+  return {mean, sc, b};
+}
+function clockModels(trips, todayDate) {
+  // refitted once per day, on everything remembered before today
+  const key = todayDate + '|' + trips.length; MIND.lrc = MIND.lrc || {};
+  if (MIND.lrc[key] !== undefined) return MIND.lrc[key];
+  const d0 = Date.parse(todayDate + 'T12:00:00Z') / 1000, start = d0 - ukAt(d0).h * 3600;
+  const S = slotsFrom(trips.filter(x => x[1] <= start), start), ref = dayIndex(todayDate), M = {};
+  for (const st of [false, true]) {
+    const R = S.filter(r => r.out === st); if (R.length < 60 || R.every(r => !r.flip) || R.every(r => r.flip)) { M[st ? 'return' : 'leave'] = null; continue; }
+    M[st ? 'return' : 'leave'] = fitLogistic(R.map(r => xOf(r.h, r.lunch, r.outh, r.ntr)), R.map(r => r.flip ? 1 : 0), R.map(r => LR_HALF_LIFE ? Math.pow(.5, (ref - dayIndex(r.date)) / LR_HALF_LIFE) : 1));
+  }
+  return MIND.lrc[key] = M;
+}
+function ctxAt(trips, ts, state) { const T = state && state.out && state.since ? trips.concat([[state.since, ts]]) : trips, c = dayContext(T, ts); return {lunch: c.lunch == null ? 0 : 1, outh: c.outMin / 60, ntr: c.n}; }
+function lrP(m, x) { let z = m.b[0]; for (let j = 0; j < x.length; j++) z += m.b[j + 1] * (x[j] - m.mean[j]) / m.sc[j]; return 1 / (1 + Math.exp(-z)); }
+
 // "how much longer?" by the older hazard model (time-of-day logistic hazards in forecast.json), worked out exactly
-function hazardRemaining(F, out, startH, elapsed, date, sunsetH, cap) {
-  const Mo = F && F.model; if (!Mo) return null;
+function hazardRemaining(F, out, startH, elapsed, date, sunsetH, cap, lr, ctx) {
+  const Mo = F && F.model, mdl = lr && (out ? lr.return : lr.leave); if (!Mo && !mdl) return null;
   const we = [0, 6].includes(new Date(date + 'T12:00:00Z').getUTCDay()) ? 1 : 0;
   let surv = 1, d = elapsed; const S = [[0, 1]];
   const now = startH + elapsed / 60;
   for (let k = 0; k < 72; k++) { const s = now + k * .25; if (!out && s >= 24) break;
     const tt = s * 2 * Math.PI / 24, x = {c1: Math.cos(tt), s1: Math.sin(tt), c2: Math.cos(2 * tt), s2: Math.sin(2 * tt), weekend: we, sunset: sunsetH - s, dur: Math.log1p(d)};
-    surv *= 1 - hazP(out ? Mo.return : Mo.leave, x); d += 15; S.push([(k + 1) * 15, surv]); }
+    surv *= 1 - (mdl ? lrP(mdl, xOf(s % 24, ctx.lunch, ctx.outh, ctx.ntr)) : hazP(out ? Mo.return : Mo.leave, x)); d += 15; S.push([(k + 1) * 15, surv]); }
   const lim = out ? 18 * 60 : cap;
   const at = q => { for (let i = 1; i < S.length; i++) if (S[i][1] <= q) { const [m0, s0] = S[i - 1], [m1, s1] = S[i]; return m0 + (m1 - m0) * (s0 - q) / Math.max(1e-9, s0 - s1); } return lim; };
   const sv = m => { if (m <= 0) return 1; for (let i = 1; i < S.length; i++) if (S[i][0] >= m) { const [m0, s0] = S[i - 1], [m1, s1] = S[i]; return s0 + (s1 - s0) * (m - m0) / (m1 - m0); } return S[S.length - 1][1]; };
@@ -170,10 +230,10 @@ function hazardRemaining(F, out, startH, elapsed, date, sunsetH, cap) {
 // the referee: on the last 14 days, which of the three methods called each kind of chapter best?
 // (each past chapter is predicted using only the days before it). Also: who's best at "stays in or goes out?"
 const METHODS3 = ['clock', 'duration', 'hazard'];
-function remainingBy(method, F, chs, out, stage, el, nowH, date, cap, sunsetH, startH, before) {
+function remainingBy(method, F, chs, out, stage, el, nowH, date, cap, sunsetH, startH, before, extra) {
   if (method === 'clock') return clockRemaining(chs, out, stage, el, nowH, date, cap, before, {sigma: 2});
   if (method === 'duration') return stagesRemaining(chs, out, stage, el, date, cap, before);
-  return hazardRemaining(F, out, startH, el, date, sunsetH, cap);
+  return hazardRemaining(F, out, startH, el, date, sunsetH, cap, extra && extra.lr, extra && extra.ctx);
 }
 function referee(chs, F, sunsetH, todayDate) {
   const score = {}, stay = {};
@@ -254,7 +314,8 @@ function think(F, mem0, nowTs, state, sunsetH) {
   // out -> time-of-day model (29% within 30 min vs 19% before); home -> hazard (39% within 30 vs 30%); stays in tonight? -> hazard (72% vs 64%).
   // The referee's live scores are still worked out and shown, but with 2 weeks of data they pick worse than this.
   const pk = {use: state.out ? 'clock' : 'hazard', stayUse: 'hazard'}, use = pk.use;
-  const all = Object.fromEntries(METHODS3.map(m => [m, remainingBy(m, F, chs, state.out, stage, elapsed, u.h, u.date, cap, sunsetH, ukAt(sinceTs).h)]));
+  const LR = clockModels(trips, u.date), CTX = ctxAt(trips, nowTs, state);
+  const all = Object.fromEntries(METHODS3.map(m => [m, remainingBy(m, F, chs, state.out, stage, elapsed, u.h, u.date, cap, sunsetH, ukAt(sinceTs).h, null, {lr: LR, ctx: CTX})]));
   const r = all[use] || all.clock || all.duration || all.hazard;
   // stays in tonight? from whichever method has been right most often about that
   const sr = all[pk.stayUse || 'hazard'] || r, pStayRaw = state.out ? 0 : (sr ? (sr.pStay ?? (sr.med >= cap - 1 ? 1 : 0)) : 0);
@@ -262,7 +323,7 @@ function think(F, mem0, nowTs, state, sunsetH) {
   // (backtested 18 Nov - 1 Dec on every 15-min moment: says 35% on average, right 35% of the time)
   const cp = r ? clockRemaining(chs, state.out, stage, elapsed, u.h, u.date, cap, null, {sigma: 2, center: r.med}) : null;
   const cal = selfCheck(F, mem, u.date, sunsetH);
-  const cv = leocast(F, chs, state.out, stage, elapsed, u.h, u.date, cap, sunsetH, ukAt(sinceTs).h, LEOCAST);
+  const cv = leocast(F, chs, state.out, stage, elapsed, u.h, u.date, cap, sunsetH, ukAt(sinceTs).h, {...LEOCAST, lr: LR, ctx: CTX});
   const LC = cv ? (() => { const raw = readCurve(cv, null, u.h, state.out, 60), hc = readCurve(cv, cal.pit, u.h, state.out, 60);
     let hi = null; for (let i = 0; i < hc.cdf.length; i++) if (hc.cdf[i] >= .9) { hi = u.h + i * BIN / 60; break; }
     return {win: {...raw.win, p: winHonest(raw.win.p)}, alt: hc.alt, by: hc.by, hi, stayCurve: hc.pStay}; })() : null;
@@ -313,19 +374,19 @@ function analogCurve(chs, out, stage, el, nowH, date, nb, sig) {
   for (let i = 0; i <= nb; i++) p[i] /= tot;
   return p;
 }
-function hazardCurve(F, out, startH, el, date, sunsetH, nb) {
-  const Mo = F && F.model; if (!Mo) return null;
+function hazardCurve(F, out, startH, el, date, sunsetH, nb, lr, ctx) {
+  const Mo = F && F.model, mdl = lr && (out ? lr.return : lr.leave); if (!Mo && !mdl) return null;
   const we = [0, 6].includes(new Date(date + 'T12:00:00Z').getUTCDay()) ? 1 : 0, p = new Float64Array(nb + 1), now = startH + el / 60;
   let surv = 1, d = el;
   for (let i = 0; i < nb; i += 3) { const s = now + i * BIN / 60, tt = s * 2 * Math.PI / 24;
     const x = {c1: Math.cos(tt), s1: Math.sin(tt), c2: Math.cos(2 * tt), s2: Math.sin(2 * tt), weekend: we, sunset: sunsetH - s, dur: Math.log1p(d)};
-    const q = hazP(out ? Mo.return : Mo.leave, x), m = surv * q; surv -= m; d += 15;
+    const q = mdl ? lrP(mdl, xOf(s % 24, ctx.lunch, ctx.outh, ctx.ntr)) : hazP(out ? Mo.return : Mo.leave, x), m = surv * q; surv -= m; d += 15;
     for (let j = 0; j < 3 && i + j < nb; j++) p[i + j] = m / 3; }
   p[nb] = Math.max(0, surv); return p;
 }
 function leocast(F, chs, out, stage, el, nowH, date, cap, sunsetH, startH, opt) {
   const nb = Math.max(1, Math.floor((out ? 18 * 60 : cap) / BIN)), a = (opt && opt.alpha) ?? .5, sig = (opt && opt.sigma) ?? 2;
-  const A = analogCurve(chs, out, stage, el, nowH, date, nb, sig), H = hazardCurve(F, out, startH, el, date, sunsetH, nb);
+  const A = analogCurve(chs, out, stage, el, nowH, date, nb, sig), H = hazardCurve(F, out, startH, el, date, sunsetH, nb, opt && opt.lr, opt && opt.ctx);
   if (!A && !H) return null;
   const p = new Float64Array(nb + 1); for (let i = 0; i <= nb; i++) p[i] = A && H ? a * A[i] + (1 - a) * H[i] : (A || H)[i];
   return {p, nb};
@@ -409,12 +470,13 @@ function selfCheck(F, mem, todayDate, sunsetH) {
       const isOut = !!cur, since = isOut ? cur[0] : prev[1], el = (t - since) / 60, h = ukAt(t).h, cap = (midnightAfter(t) - t) / 60;
       const memT = T.filter(x => x[1] <= t), stage = stageOf(isOut, since, memT);
       const truth = isOut ? (cur[1] - t) / 60 : Math.min(cap, nxt ? (nxt[0] - t) / 60 : cap);
-      const r = isOut ? clockRemaining(chs, true, stage, el, h, date, cap, null, {sigma: 2}) : hazardRemaining(F, false, ukAt(since).h, el, date, sunsetH, cap);
+      const LRd = clockModels(T.filter(x => x[1] <= d0), date), CX = ctxAt(memT, t, {out: isOut, since});
+      const r = isOut ? clockRemaining(chs, true, stage, el, h, date, cap, null, {sigma: 2}) : hazardRemaining(F, false, ukAt(since).h, el, date, sunsetH, cap, LRd, CX);
       if (!r || r.med == null) continue;
       const cp = clockRemaining(chs, isOut, stage, el, h, date, cap, null, {sigma: 2, center: r.med});
       if (cp) out.push([shrinkP(cp), Math.abs(Math.min(r.med, 360) - Math.min(truth, 360)) <= 30 ? 1 : 0, date, stage]);
       if (!isOut && h >= 16 && r.pStay != null) st.push([r.pStay, truth >= cap - 1 ? 1 : 0, date]);
-      const cv = leocast(F, chs, isOut, stage, el, h, date, cap, sunsetH, ukAt(since).h, LEOCAST);
+      const cv = leocast(F, chs, isOut, stage, el, h, date, cap, sunsetH, ukAt(since).h, {...LEOCAST, lr: LRd, ctx: CX});
       if (cv) { const {p, nb} = cv, k = (!isOut && truth >= cap - 1) || truth >= nb * BIN ? nb : Math.min(nb - 1, Math.floor(truth / BIN)), c = curveCdf(p, nb, null);
         pits.push(c[k] + p[k] / 2);
         if (isOut || truth < cap - 1) { const rr = readCurve(cv, null, h, isOut, 60), at = h + truth / 60; wins.push([at >= rr.win.from && at < rr.win.to ? 1 : 0, date]); } }
