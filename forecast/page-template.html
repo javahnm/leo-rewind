@@ -161,6 +161,7 @@ function decide(F){
   const sunsetH=toH((SUN[date]||(F.today&&F.today.weather)||{}).sunset)||16;
   const W=withAnswers(memoryNow(),L,ANS);
   const M=think(F,W.mem,Date.now()/1000,W.state,sunsetH);
+  try{ const lk=committed(F,W.mem,Date.now()/1000,W.state,sunsetH,M); if(lk){ M.lock=lk; const h0=M.h,n0=Date.now()/1000; M.readyAt=Math.max(h0,h0+(lk.from-n0)/3600-10/60); M.at=h0+((lk.from+lk.to)/2-n0)/3600; } }catch(_){}
   try{const nd=needs(M,W.mem,date)[0];const el=document.getElementById('help');if(el&&nd&&isOwner())el.innerHTML=`${nd.icon} <b>Help me get surer:</b> ${nd.do}. <a href="log/" style="color:inherit">Why?</a>`;}catch(_){}
   const c=cardFrom(M); c.ask=isOwner()?askWhat(M,(L.heard_ago_s>=0?L.heard_ago_s/60:0)+(Date.now()-L.ts)/60000,ANS.filter(a=>Date.now()/1000-a.ts<6*3600).map(a=>a.code)):null; return c;
 }

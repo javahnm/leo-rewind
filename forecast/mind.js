@@ -277,7 +277,7 @@ function think(F, mem0, nowTs, state, sunsetH) {
   return {u, h: u.h, out: state.out, since: sinceTs, sinceH: ukAt(sinceTs).h, elapsed, stage, method: use, ref,
     med: r ? r.med : null, hi: r ? r.hi : null, staysIn: !state.out && pStay >= .5, pStay, sure: LC ? LC.win.p : sure, cap, check: selfCheck(F, mem, u.date, sunsetH), todayTags, placed: PM.placed.filter(p => nowTs - p.tapped < 12 * 3600),
     at: LC ? (LC.win.from + LC.win.to) / 2 : r ? u.h + r.med / 60 : null, atHi: LC && LC.hi != null ? LC.hi : r ? u.h + r.hi / 60 : null,
-    win: LC && LC.win, alt: LC && LC.alt, by: LC && LC.by, readyAt: LC ? Math.max(u.h, LC.win.from - 10 / 60) : r ? u.h + r.med / 60 - 10 / 60 : null,
+    win: LC && LC.win, alt: LC && LC.alt, by: LC && LC.by, cv, cal, readyAt: LC ? Math.max(u.h, LC.win.from - 10 / 60) : r ? u.h + r.med / 60 - 10 / 60 : null,
     hab, eatGo: eatAndGo(mem), lastMeal: meals.length ? meals[meals.length - 1] : null, lunchDone: lunchDoneBy(trips, nowTs) || (!state.out && stage === 'lunchVisit'),
     tripsToday: today.length, dinnerHomeToday, chapters: chs};
 }
@@ -343,6 +343,37 @@ function readCurve(cv, cal, nowH, out, win) {
   let med = null; for (let i = 0; i <= nb; i++) if (c[i + 1] >= .5) { med = i * BIN + BIN / 2; break; }
   const by = h => { const k = Math.round((h - nowH) * 60 / BIN); return k <= 0 ? 0 : P(0, k); };
   return {win: {from: nowH + bi * BIN / 60, to: nowH + (bi + W) * BIN / 60, p: best}, alt, by, med, pStay: out ? 0 : 1 - c[nb], cdf: c};
+}
+
+// ---------------------------------------------------------------- committed forecasts
+// The page commits to a window when he goes out (or comes in) and holds it: no drifting.
+// While it stands, its chance is re-worked live from the latest curve (it rises or falls as he
+// does or doesn't turn up). Only once the window has passed without him does it set a new one.
+// Every window is what the model would have said at the moment it was set, so every phone
+// works out the same ones without storing anything.
+function chanceIn(M, fromTs, toTs, nowTs) {
+  if (!M.cv) return null; const a = Math.max(0, (Math.max(fromTs, nowTs) - nowTs) / 60 / BIN), b = (toTs - nowTs) / 60 / BIN;
+  if (b <= 0) return 0; let p = 0; for (let i = Math.floor(a); i < Math.min(M.cv.nb, Math.ceil(b)); i++) { const lo = Math.max(i, a), hi = Math.min(i + 1, b); if (hi > lo) p += M.cv.p[i] * (hi - lo); }
+  return winHonest(p);
+}
+function committed(F, mem, nowTs, state, sunsetH, Mnow) {
+  if (!state || !state.since) return null;
+  const at = t => think(F, {trips: mem.trips.filter(x => x[1] <= t), tags: mem.tags.filter(x => x[0] <= t)}, t, state, sunsetH);
+  let t = Math.max(state.since, nowTs - 18 * 3600) + 60, missed = [], lock = null;
+  for (let k = 0; k < 24; k++) {
+    const M = at(t); if (!M.win) return null;
+    const from = t + (M.win.from - M.h) * 3600, to = t + (M.win.to - M.h) * 3600;
+    if (to > nowTs) { lock = {setAt: t, from, to, pSet: M.win.p}; break; }
+    missed.push({from, to, p: M.win.p}); t = to;      // passed without him: re-forecast from that moment
+  }
+  if (!lock) return null;
+  const pNow = chanceIn(Mnow, lock.from, lock.to, nowTs);
+  // how its chance has moved since it was set (every 10 min), for "rising" / "falling"
+  const trail = [];
+  for (let u = lock.setAt; u < nowTs - 300 && trail.length < 40; u += 600) { const Mu = at(u); trail.push([u, chanceIn(Mu, lock.from, lock.to, u)]); }
+  trail.push([nowTs, pNow]);
+  const prev = trail.length > 1 ? trail[Math.max(0, trail.length - 7)][1] : lock.pSet;   // about an hour ago
+  return {...lock, pNow, trail, was: prev, wasAt: trail.length > 1 ? trail[Math.max(0, trail.length - 7)][0] : lock.setAt, missed, inside: nowTs >= lock.from};
 }
 
 // ---------------------------------------------------------------- the feedback loop
@@ -473,6 +504,7 @@ function learned(mem, todayDate) {
 }
 // The forecast card's "next up" item, shared so the card and the brain always say the same thing.
 function winText(M,what){ if(!M.win) return '';
+  if(M.lock){ const L=M.lock,f=ts=>fmt(ukAt(ts).h); const miss=L.missed.length?`Missed my ${f(L.missed[L.missed.length-1].from)}–${f(L.missed[L.missed.length-1].to)} window, so new guess: `:''; return `${miss}${what==='home'?'Home':'Out again'} between ${f(L.from)} and ${f(L.to)}.`; }
   const w=M.win, t=`Most likely ${what==='home'?'home':'out again'} between ${fmt(w.from)} and ${fmt(w.to)}.`;
   return M.alt?`${t} If not, probably ${fmt(M.alt.from)}–${fmt(M.alt.to)} (${Math.round(100*M.alt.p)}%).`:t; }
 function cardCore(M){
@@ -522,6 +554,8 @@ function cardFrom(M){
   const c=pl?{...c0,note:`${MEAL[pl.code]||'Meal'} noted for his ${fmt(ukAt(pl.from).h)}–${fmt(ukAt(pl.to).h)} visit home.`}:c0; if(/Breakfast/.test(c.label)) return c;
   const stays=!M.out&&M.staysIn&&/in for the night|stay in/.test((c.what||'')+(c.why||''));
   const p=stays?M.pStay:M.sure; if(p==null) return c;
+  if(!stays&&M.lock){ const L=M.lock,d=Math.round(100*(L.pNow-L.was)),arrow=d>=3?'↑':d<=-3?'↓':'→';
+    return {...c,conf:Math.round(100*L.pNow),confText:`${M.out?'chance he\'s home in that window':'chance he heads out in that window'} · ${arrow} ${d>=3||d<=-3?`from ${Math.round(100*L.was)}% at ${fmt(ukAt(L.wasAt).h)}`:'steady'}`,trail:L.trail}; }
   return {...c,conf:Math.round(100*p),confText:stays?'sure he stays in':M.out?'chance he\'s home in that hour':'chance he heads out in that hour'};
 }
 // ==/MIND==

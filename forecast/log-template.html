@@ -194,6 +194,8 @@ function draw(){
   const trips=mem.trips.slice(); if(live&&L.away&&L.since>0&&!trips.some(x=>x[0]===L.since/1000)) trips.push([L.since/1000,nowTs+1]);
   const st=live?(W0.state||{out:L.away,since:L.since>0?L.since/1000:null}):stateAt(trips,nowTs);
   const M=think(F,mem,nowTs,st,sunsetOn(u.date));
+  let LK=null; try{ LK=committed(F,mem,nowTs,st,sunsetOn(u.date),M); }catch(_){}
+  if(LK){ M.lock=LK; const hf=ts=>M.h+(ts-nowTs)/3600; M.win={from:hf(LK.from),to:hf(LK.to),p:LK.pNow}; M.at=(M.win.from+M.win.to)/2; }
 
   // ---- right now
   const goes=M.staysIn?null:M.at;
@@ -212,8 +214,12 @@ function draw(){
     ${M.win?`<rect x="${X(M.win.from)}" y="12" width="${Math.max(4,X(M.win.to)-X(M.win.from))}" height="12" rx="6" fill="var(--cyan)" opacity=".35"/>`:''}<text x="${X(M.h)}" y="42" text-anchor="start">now</text><text x="${X(M.at)}" y="42" text-anchor="middle">likely ${M.win?fmt(M.win.from)+'–'+fmt(M.win.to):fmt(M.at)}</text>
     <text x="${Math.min(570,X(M.atHi))}" y="42" text-anchor="middle">surely by ${fmt(M.atHi)}</text></svg></div>`;}
   const ladder=M.out&&M.by?[1,2,3,5].map(dh=>{const t=Math.ceil(M.h+dh);return t<=27?`<span class="tag">home by ${fmt(t)}: ${Math.round(100*M.by(t))}%</span>`:''}).join(''):'';
+  const spark=LK&&LK.trail.length>1?(()=>{const T=LK.trail,W=220,H=44,x=i=>6+i*(W-12)/Math.max(1,T.length-1),y=p=>H-6-p*(H-12);
+      return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" style="vertical-align:middle"><polyline fill="none" stroke="var(--cyan)" stroke-width="2" points="${T.map((t,i)=>x(i)+','+y(t[1])).join(' ')}"/><circle cx="${x(T.length-1)}" cy="${y(T[T.length-1][1])}" r="4" fill="var(--cyan)"/></svg>`})():'';
+  const d=LK?Math.round(100*(LK.pNow-LK.was)):0;
+  const lockLine=LK?`<p class="say" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><span>Set at ${fmt(ukAt(LK.setAt).h)} at ${Math.round(100*LK.pSet)}% · now <b>${Math.round(100*LK.pNow)}%</b> ${d>=3?'↑ rising':d<=-3?'↓ falling':'→ steady'}${LK.inside?' · he\'s in the window now':''}</span>${spark}</p>${LK.missed.length?`<p class="say">Missed: ${LK.missed.map(m=>`${fmt(ukAt(m.from).h)}–${fmt(ukAt(m.to).h)} (${Math.round(100*m.p)}%)`).join(', ')}. I only move my window once it has passed.</p>`:''}`:'';
   const altLine=M.alt?`<p class="say">Or, if not: <b>${fmt(M.alt.from)}–${fmt(M.alt.to)}</b> (${Math.round(100*M.alt.p)}%). His trips like this one split into two groups.</p>`:'';
-  nowp.innerHTML=`<p class="k">Right now · <span class="chip ${M.out?'out':'home'}"><i></i>${M.out?'Out':'Home'} since ${fmt(M.sinceH)}</span></p><p class="big">${big}</p>${altLine}${ladder?`<div class="tags" style="margin:8px 0 4px">${ladder}</div>`:''}${range}<p class="say">${V.p.replace(/<\/?b>/g,'')}</p>${(()=>{const c=cardFrom(M);const ask=isOwner()&&live?askWhat(M,(L.heard_ago_s>=0?L.heard_ago_s/60:0)+(Date.now()-L.ts)/60000,ANS.filter(a=>Date.now()/1000-a.ts<6*3600).map(a=>a.code)):null;
+  nowp.innerHTML=`<p class="k">Right now · <span class="chip ${M.out?'out':'home'}"><i></i>${M.out?'Out':'Home'} since ${fmt(M.sinceH)}</span></p><p class="big">${big}</p>${lockLine}${altLine}${ladder?`<div class="tags" style="margin:8px 0 4px">${ladder}</div>`:''}${range}<p class="say">${V.p.replace(/<\/?b>/g,'')}</p>${(()=>{const c=cardFrom(M);const ask=isOwner()&&live?askWhat(M,(L.heard_ago_s>=0?L.heard_ago_s/60:0)+(Date.now()-L.ts)/60000,ANS.filter(a=>Date.now()/1000-a.ts<6*3600).map(a=>a.code)):null;
     return (ask?`<div class="askb"><b>${ask.q}</b><span>${ask.why} Your answer helps me be surer.</span><div>${ask.a.map(([t,c])=>`<button data-code="${c}" data-q="${ask.id}">${t}</button>`).join('')}</div></div>`:'')+`<p class="say" style="margin-top:10px"><span class="chip">Forecast card · ${c.label}</span> ${c.what.replace(/<\/?em>/g,'')}${c.conf!=null?` · ${c.conf}% ${c.confText}`:''}</p>`+(c.note?`<p class="say" style="margin-top:6px">🍽️ ${c.note}</p>`:'')})()}`;
 
   nowp.querySelectorAll('.askb button').forEach(b=>b.onclick=async()=>{b.parentNode.innerHTML='Thanks, thinking again…';ANS.push(await sendAnswer(b.dataset.code,b.dataset.q));draw();});
